@@ -1,0 +1,679 @@
+#!/usr/bin/env python3
+"""Build a browsable review of the blind A/B benchmark.
+
+Reads:
+    ./data/eval_results.json
+    ./data/vault.jsonl
+
+Writes:
+    ./data/eval_review.html
+
+Usage:
+    .venv/bin/python build_eval_review.py
+
+The page has a sticky filter bar (All Pairs / All Models Wrong / Most
+Confident Misses / Disagreements), a leaderboard, a per-channel accuracy
+matrix, and one card per vault pair with both thumbnails, real view counts,
+the winner badge, and every model's pick, confidence, and reasoning.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import os
+import sys
+from collections import defaultdict
+
+RESULTS_PATH = os.path.join("data", "eval_results.json")
+VAULT_PATH = os.path.join("data", "vault.jsonl")
+OUTPUT_PATH = os.path.join("data", "eval_review.html")
+
+
+# --- Helpers ---------------------------------------------------------------
+
+
+def format_views(count: int) -> str:
+    count = int(count)
+    if count >= 1_000_000_000:
+        value, suffix = count / 1_000_000_000, "B"
+    elif count >= 1_000_000:
+        value, suffix = count / 1_000_000, "M"
+    elif count >= 1_000:
+        value, suffix = count / 1_000, "K"
+    else:
+        return f"{count:,}"
+    text = f"{value:.1f}".rstrip("0").rstrip(".")
+    return f"{text}{suffix}"
+
+
+def load_json(path: str):
+    if not os.path.exists(path):
+        raise SystemExit(f"Missing {path}")
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def load_jsonl(path: str) -> list[dict]:
+    if not os.path.exists(path):
+        raise SystemExit(f"Missing {path}")
+    records = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line:
+                records.append(json.loads(line))
+    return records
+
+
+def esc(value) -> str:
+    return html.escape(str(value), quote=True)
+
+
+# --- Data assembly ---------------------------------------------------------
+
+
+def assemble(results: dict, vault: list[dict]) -> dict:
+    models = results.get("models") or []
+    model_aliases = [model["alias"] for model in models]
+    free_aliases = {model["alias"] for model in models if model.get("free")}
+
+    predictions: dict[str, dict[str, dict]] = defaultdict(dict)
+    for prediction in results.get("predictions") or []:
+        predictions[prediction["pair_id"]][prediction["alias"]] = prediction
+
+    errors = {
+        (error.get("pair_id"), error.get("alias")): error.get("error", "")
+        for error in results.get("errors") or []
+    }
+
+    pairs = []
+    for entry in vault:
+        pair_id = entry["pair_id"]
+        winner = entry["winner"]
+        pair_predictions: dict[str, dict] = {}
+
+        for alias in model_aliases:
+            prediction = predictions[pair_id].get(alias)
+            if prediction is None:
+                pair_predictions[alias] = {
+                    "missing": True,
+                    "error": errors.get((pair_id, alias), "no prediction"),
+                }
+                continue
+            correct = prediction["pick"] == winner
+            brier_error = (
+                prediction["confidence"] - (1.0 if correct else 0.0)
+            ) ** 2
+            pair_predictions[alias] = {
+                "missing": False,
+                "pick": prediction["pick"],
+                "confidence": prediction["confidence"],
+                "thought": prediction.get("thought", ""),
+                "endpoint": prediction.get("endpoint", ""),
+                "correct": correct,
+                "brier_error": brier_error,
+            }
+
+        answered = [p for p in pair_predictions.values() if not p["missing"]]
+        wrong = [p for p in answered if not p["correct"]]
+        picks = {p["pick"] for p in answered}
+        miss_errors = [p["brier_error"] for p in wrong]
+
+        pairs.append(
+            {
+                "pair_id": pair_id,
+                "channel": entry["channel"],
+                "title_a": entry["title_a"],
+                "thumb_a": entry["thumb_a"],
+                "views_a": entry["views_a"],
+                "title_b": entry["title_b"],
+                "thumb_b": entry["thumb_b"],
+                "views_b": entry["views_b"],
+                "winner": winner,
+                "ratio": entry["ratio"],
+                "preds": pair_predictions,
+                "n_preds": len(answered),
+                "all_wrong": len(answered) == len(model_aliases)
+                and len(wrong) == len(answered)
+                and bool(answered),
+                "has_miss": bool(wrong),
+                "max_miss_error": max(miss_errors) if miss_errors else 0.0,
+                "disagreement": len(picks),
+            }
+        )
+
+    pairs.sort(key=lambda item: item["pair_id"])
+
+    # Leaderboard + pick balance.
+    leaderboard = []
+    for model in models:
+        alias = model["alias"]
+        rows = [
+            prediction
+            for prediction in results.get("predictions") or []
+            if prediction["alias"] == alias
+        ]
+        n = len(rows)
+        pick_a = sum(1 for row in rows if row["pick"] == "A")
+        metrics = model.get("metrics") or {}
+        leaderboard.append(
+            {
+                "alias": alias,
+                "free": alias in free_aliases,
+                "accuracy": metrics.get("accuracy"),
+                "brier": metrics.get("brier"),
+                "n": n,
+                "pct_a": (pick_a / n) if n else None,
+                "pct_b": ((n - pick_a) / n) if n else None,
+                "errors": model.get("errors", 0),
+            }
+        )
+    leaderboard.sort(
+        key=lambda row: (
+            row["accuracy"] is None,
+            -(row["accuracy"] or 0.0),
+            row["brier"] if row["brier"] is not None else 9.0,
+        )
+    )
+
+    # Per-channel accuracy matrix.
+    by_channel: dict[str, list[dict]] = defaultdict(list)
+    for pair in pairs:
+        by_channel[pair["channel"]].append(pair)
+
+    channel_rows = []
+    for channel in sorted(by_channel, key=lambda name: (-len(by_channel[name]), name)):
+        entries = by_channel[channel]
+        cells = {}
+        for alias in model_aliases:
+            answered = [
+                pair["preds"][alias]
+                for pair in entries
+                if not pair["preds"][alias]["missing"]
+            ]
+            correct = sum(1 for pred in answered if pred["correct"])
+            cells[alias] = (
+                (correct / len(answered), len(answered)) if answered else None
+            )
+        channel_rows.append(
+            {"channel": channel, "pairs": len(entries), "cells": cells}
+        )
+
+    counts = {
+        "all": len(pairs),
+        "all_wrong": sum(1 for pair in pairs if pair["all_wrong"]),
+        "confident": sum(1 for pair in pairs if pair["has_miss"]),
+        "disagreements": sum(1 for pair in pairs if pair["disagreement"] > 1),
+        "predictions": sum(pair["n_preds"] for pair in pairs),
+        "errors": sum(1 for pair in pairs for p in pair["preds"].values() if p["missing"]),
+    }
+
+    return {
+        "models": model_aliases,
+        "free_aliases": free_aliases,
+        "pairs": pairs,
+        "leaderboard": leaderboard,
+        "channel_rows": channel_rows,
+        "counts": counts,
+    }
+
+
+# --- HTML pieces -----------------------------------------------------------
+
+
+def render_side(label: str, title: str, thumb: str, views: int, winner: bool) -> str:
+    classes = "side winner" if winner else "side"
+    badge = '<span class="win-badge">WINNER</span>' if winner else ""
+    source = "thumbs/" + os.path.basename(thumb)
+    return f"""
+        <div class="{classes}">
+          {badge}
+          <div class="opt-label">Option {label}</div>
+          <img src="{esc(source)}" alt="Thumbnail {label}" loading="lazy">
+          <h3>{esc(title)}</h3>
+          <div class="views"><strong>{format_views(views)}</strong> views
+            <span class="exact">({int(views):,})</span></div>
+        </div>"""
+
+
+def render_model(alias: str, prediction: dict, is_free: bool) -> str:
+    free_badge = '<span class="free-badge">FREE</span>' if is_free else ""
+    alias_html = f'<span class="alias">{esc(alias)}</span>{free_badge}'
+
+    if prediction.get("missing"):
+        reason = esc(prediction.get("error", "")[:240])
+        return f"""
+          <div class="model missing">
+            <div class="model-head">{alias_html}<span class="verdict">no prediction</span></div>
+            <div class="thought">{reason}</div>
+          </div>"""
+
+    correct = prediction["correct"]
+    state = "correct" if correct else "wrong"
+    pick = esc(prediction["pick"])
+    confidence = prediction["confidence"] * 100
+    verdict = "correct" if correct else "wrong"
+    thought = esc(prediction["thought"])
+    endpoint = esc(prediction.get("endpoint", ""))
+    return f"""
+          <div class="model {state}">
+            <div class="model-head">
+              {alias_html}
+              <span class="pick pick-{pick}">{pick}</span>
+              <span class="conf">{confidence:.0f}%</span>
+              <span class="verdict">{verdict}</span>
+            </div>
+            <div class="thought">{thought}</div>
+            <div class="model-meta">Brier error {prediction['brier_error']:.4f} &middot; {endpoint}</div>
+          </div>"""
+
+
+def render_card(pair: dict, model_aliases: list[str], free_aliases: set[str]) -> str:
+    tags = []
+    if pair["all_wrong"]:
+        tags.append('<span class="tag tag-bad">all models wrong</span>')
+    if pair["disagreement"] > 1:
+        tags.append('<span class="tag">disagreement</span>')
+    tag_html = "".join(tags)
+
+    models_html = "".join(
+        render_model(alias, pair["preds"][alias], alias in free_aliases)
+        for alias in model_aliases
+    )
+
+    return f"""
+    <article class="card"
+      data-pair-id="{esc(pair['pair_id'])}"
+      data-all-wrong="{int(pair['all_wrong'])}"
+      data-has-miss="{int(pair['has_miss'])}"
+      data-max-miss-error="{pair['max_miss_error']:.6f}"
+      data-disagreement="{pair['disagreement']}">
+      <div class="card-head">
+        <span class="pid">{esc(pair['pair_id'])}</span>
+        <span class="ch">{esc(pair['channel'])}</span>
+        <span class="ratio">ratio {pair['ratio']:.1f}&times;</span>
+        {tag_html}
+      </div>
+      <div class="matchup">
+        {render_side("A", pair["title_a"], pair["thumb_a"], pair["views_a"], pair["winner"] == "A")}
+        {render_side("B", pair["title_b"], pair["thumb_b"], pair["views_b"], pair["winner"] == "B")}
+      </div>
+      <div class="models">{models_html}</div>
+    </article>"""
+
+
+def render_leaderboard(rows: list[dict]) -> str:
+    body = []
+    for rank, row in enumerate(rows, 1):
+        accuracy = (
+            f"{row['accuracy'] * 100:.1f}%"
+            if row["accuracy"] is not None
+            else "&ndash;"
+        )
+        brier = f"{row['brier']:.4f}" if row["brier"] is not None else "&ndash;"
+        pct_a = f"{row['pct_a'] * 100:.1f}%" if row["pct_a"] is not None else "&ndash;"
+        pct_b = f"{row['pct_b'] * 100:.1f}%" if row["pct_b"] is not None else "&ndash;"
+        free = "yes" if row["free"] else "&ndash;"
+        model_name = esc(row["alias"])
+        if row["free"]:
+            model_name += ' <span class="free-badge">FREE</span>'
+        body.append(
+            f"""
+            <tr>
+              <td>{rank}</td>
+              <td>{model_name}</td>
+              <td>{free}</td>
+              <td>{accuracy}</td>
+              <td>{brier}</td>
+              <td>{pct_a}</td>
+              <td>{pct_b}</td>
+              <td>{row['n']}</td>
+              <td>{row['errors']}</td>
+            </tr>"""
+        )
+    return f"""
+      <table>
+        <thead>
+          <tr>
+            <th>#</th><th>Model</th><th>Free</th><th>Accuracy</th>
+            <th>Brier</th><th>% A</th><th>% B</th><th>N</th><th>Err</th>
+          </tr>
+        </thead>
+        <tbody>{''.join(body)}</tbody>
+      </table>"""
+
+
+def render_channel_table(rows: list[dict], model_aliases: list[str]) -> str:
+    header = "".join(
+        f"<th>{esc(alias)}</th>" for alias in model_aliases
+    )
+    body = []
+    for row in rows:
+        cells = []
+        for alias in model_aliases:
+            cell = row["cells"][alias]
+            if cell is None:
+                cells.append("<td>&ndash;</td>")
+            else:
+                accuracy, n = cell
+                cells.append(
+                    f"<td>{accuracy * 100:.1f}% <span class=\"muted\">({n})</span></td>"
+                )
+        body.append(
+            f"""
+            <tr>
+              <td>{esc(row['channel'])}</td>
+              <td>{row['pairs']}</td>
+              {''.join(cells)}
+            </tr>"""
+        )
+    return f"""
+      <table>
+        <thead>
+          <tr><th>Channel</th><th>Pairs</th>{header}</tr>
+        </thead>
+        <tbody>{''.join(body)}</tbody>
+      </table>"""
+
+
+def render_summary(data: dict) -> str:
+    counts = data["counts"]
+    chips = [
+        ("Pairs", counts["all"]),
+        ("Models", len(data["models"])),
+        ("Predictions", counts["predictions"]),
+        ("Missing", counts["errors"]),
+        ("All-wrong", counts["all_wrong"]),
+        ("Disagreements", counts["disagreements"]),
+    ]
+    chip_html = "".join(
+        f'<span class="stat"><b>{value}</b> {esc(label)}</span>'
+        for label, value in chips
+    )
+    return f"""
+    <section class="summary">
+      <div class="stat-row">{chip_html}</div>
+      <div class="tables">
+        <div class="table-wrap">
+          <h2>Leaderboard</h2>
+          {render_leaderboard(data['leaderboard'])}
+        </div>
+        <div class="table-wrap">
+          <h2>Per-channel accuracy <span class="muted">(n in parentheses)</span></h2>
+          {render_channel_table(data['channel_rows'], data['models'])}
+        </div>
+      </div>
+    </section>"""
+
+
+def render_filters(data: dict) -> str:
+    counts = data["counts"]
+    return f"""
+    <div class="filter-bar">
+      <div class="filter-buttons">
+        <button class="filter active" data-filter="all">All Pairs ({counts['all']})</button>
+        <button class="filter" data-filter="all-wrong">All Models Wrong ({counts['all_wrong']})</button>
+        <button class="filter" data-filter="confident">Most Confident Misses ({counts['confident']})</button>
+        <button class="filter" data-filter="disagreements">Disagreements ({counts['disagreements']})</button>
+      </div>
+      <div class="filter-note" id="sort-note"></div>
+    </div>"""
+
+
+# --- Page shell ------------------------------------------------------------
+
+CSS = """
+:root {
+  color-scheme: dark;
+  --bg: #0b0f14;
+  --panel: #151a22;
+  --panel2: #11161d;
+  --line: #273040;
+  --text: #e6ebf2;
+  --muted: #8b97a8;
+  --green: #22c55e;
+  --red: #ef4444;
+  --amber: #f59e0b;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.page-head { max-width: 1320px; margin: 0 auto; padding: 28px 20px 6px; }
+h1 { margin: 0 0 6px; font-size: 26px; }
+.sub { color: var(--muted); font-size: 13px; }
+.stat-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
+.stat {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+  padding: 8px 12px; font-size: 13px; color: var(--muted);
+}
+.stat b { font-size: 16px; color: var(--text); margin-right: 4px; }
+.summary { max-width: 1320px; margin: 0 auto; padding: 0 20px; }
+.tables { display: grid; grid-template-columns: 1fr 1.15fr; gap: 18px; }
+@media (max-width: 980px) { .tables { grid-template-columns: 1fr; } }
+.table-wrap {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  padding: 14px 16px; overflow: auto;
+}
+h2 { font-size: 15px; margin: 0 0 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+th, td {
+  padding: 6px 8px; text-align: right; border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+th:first-child, td:first-child { text-align: left; }
+th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+.muted { color: var(--muted); }
+.filter-bar {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(11, 15, 20, 0.92); backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--line); margin-top: 18px; padding: 10px 20px;
+}
+.filter-buttons {
+  max-width: 1320px; margin: 0 auto; display: flex; gap: 8px; flex-wrap: wrap;
+}
+.filter {
+  background: var(--panel); color: var(--text); border: 1px solid var(--line);
+  border-radius: 999px; padding: 7px 14px; font-size: 13px; cursor: pointer;
+}
+.filter:hover { border-color: #3b4658; }
+.filter.active { background: #1d4ed8; border-color: #2563eb; color: #fff; }
+.filter-note {
+  max-width: 1320px; margin: 8px auto 0; color: var(--muted); font-size: 12px;
+}
+.grid {
+  max-width: 1320px; margin: 0 auto; padding: 20px;
+  display: grid; gap: 20px;
+}
+.card {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
+  padding: 16px;
+}
+.card-head {
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
+  font-size: 12.5px; color: var(--muted); margin-bottom: 12px;
+}
+.pid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--text); }
+.ch { color: var(--text); font-weight: 600; }
+.ratio { margin-left: auto; }
+.tag {
+  font-size: 11px; padding: 2px 8px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--muted);
+}
+.tag-bad { color: #fecaca; border-color: #7f1d1d; background: #2a1215; }
+.matchup { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+@media (max-width: 760px) { .matchup { grid-template-columns: 1fr; } }
+.side {
+  position: relative; border: 1px solid var(--line); border-radius: 12px;
+  padding: 12px; background: var(--panel2);
+}
+.side.winner { border-color: var(--green); box-shadow: 0 0 0 1px var(--green) inset; }
+.win-badge {
+  position: absolute; top: 10px; right: 10px; background: var(--green);
+  color: #052e16; font-size: 11px; font-weight: 800; letter-spacing: .05em;
+  padding: 3px 9px; border-radius: 999px;
+}
+.opt-label {
+  font-size: 11px; letter-spacing: .09em; text-transform: uppercase;
+  color: var(--muted); margin-bottom: 8px;
+}
+.side img {
+  width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px;
+  display: block; background: #000;
+}
+.side h3 { font-size: 14.5px; line-height: 1.35; margin: 10px 0 8px; }
+.views { font-size: 12.5px; color: var(--muted); }
+.views strong { color: var(--text); }
+.exact { opacity: .75; }
+.models {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px; margin-top: 14px;
+}
+.model {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px;
+  background: #10151c; border-left: 3px solid var(--line);
+}
+.model.correct { border-left-color: var(--green); }
+.model.wrong { border-left-color: var(--red); }
+.model.missing { border-left-color: var(--amber); opacity: .85; }
+.model-head {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+  margin-bottom: 6px; font-size: 12px;
+}
+.alias { font-weight: 700; color: var(--text); }
+.free-badge {
+  font-size: 10px; color: #86efac; border: 1px solid #166534;
+  border-radius: 999px; padding: 1px 6px;
+}
+.pick { font-weight: 800; border-radius: 6px; padding: 1px 7px; font-size: 12px; }
+.pick-A { background: #1e3a8a; color: #bfdbfe; }
+.pick-B { background: #4c1d95; color: #ddd6fe; }
+.conf { color: var(--muted); }
+.verdict { margin-left: auto; font-size: 11px; font-weight: 700; }
+.model.correct .verdict { color: var(--green); }
+.model.wrong .verdict { color: var(--red); }
+.model.missing .verdict { color: var(--amber); }
+.thought {
+  font-size: 12.5px; line-height: 1.45; color: #c7d0dc;
+  white-space: pre-wrap; max-height: 10.5em; overflow-y: auto;
+}
+.model-meta { margin-top: 7px; font-size: 11px; color: var(--muted); }
+.empty { max-width: 1320px; margin: 0 auto; padding: 24px 20px 60px; color: var(--muted); }
+"""
+
+JS = """
+const grid = document.getElementById('grid');
+const allCards = Array.from(grid.querySelectorAll('.card'));
+const buttons = Array.from(document.querySelectorAll('.filter'));
+const empty = document.getElementById('empty');
+const note = document.getElementById('sort-note');
+
+const NOTES = {
+  'all': 'All vault pairs, ordered by pair ID.',
+  'all-wrong': 'Every model answered and every model was wrong, sorted by the worst Brier error.',
+  'confident': 'At least one wrong pick, sorted by the highest Brier error (most confident miss first).',
+  'disagreements': 'Models split between A and B, most divided first, then by worst Brier error.'
+};
+
+function num(card, key) {
+  return parseFloat(card.dataset[key] || '0');
+}
+
+function byPair(a, b) {
+  return a.dataset.pairId.localeCompare(b.dataset.pairId);
+}
+
+function order(list, filter) {
+  if (filter === 'all') {
+    list.sort(byPair);
+  } else if (filter === 'disagreements') {
+    list.sort((a, b) =>
+      num(b, 'disagreement') - num(a, 'disagreement') ||
+      num(b, 'maxMissError') - num(a, 'maxMissError') ||
+      byPair(a, b));
+  } else {
+    list.sort((a, b) =>
+      num(b, 'maxMissError') - num(a, 'maxMissError') || byPair(a, b));
+  }
+  return list;
+}
+
+function apply(filter) {
+  let list = allCards.slice();
+  if (filter === 'all-wrong') {
+    list = list.filter(card => card.dataset.allWrong === '1');
+  } else if (filter === 'confident') {
+    list = list.filter(card => card.dataset.hasMiss === '1');
+  } else if (filter === 'disagreements') {
+    list = list.filter(card => Number(card.dataset.disagreement) > 1);
+  }
+  list = order(list, filter);
+  grid.replaceChildren(...list);
+  empty.hidden = list.length !== 0;
+  buttons.forEach(button => button.classList.toggle('active', button.dataset.filter === filter));
+  note.textContent = NOTES[filter] + ' Showing ' + list.length + ' pair' + (list.length === 1 ? '.' : 's.');
+}
+
+buttons.forEach(button => {
+  button.addEventListener('click', () => apply(button.dataset.filter));
+});
+apply('all');
+"""
+
+
+def build_page(data: dict) -> str:
+    generated = __import__("time").strftime("%Y-%m-%d %H:%M UTC", __import__("time").gmtime())
+    cards_html = "".join(
+        render_card(pair, data["models"], data["free_aliases"])
+        for pair in data["pairs"]
+    )
+    summary_html = render_summary(data)
+    filters_html = render_filters(data)
+
+    return (
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        "<title>Blind A/B Benchmark Review</title>\n"
+        f"<style>{CSS}</style>\n"
+        "</head>\n<body>\n"
+        '<header class="page-head">\n'
+        "  <h1>Blind A/B Benchmark Review</h1>\n"
+        f'  <div class="sub">Generated {esc(generated)} &middot; '
+        f'{len(data["pairs"])} vault pairs &middot; {len(data["models"])} models</div>\n'
+        "</header>\n"
+        f"{summary_html}\n"
+        f"{filters_html}\n"
+        f'<main id="grid" class="grid">{cards_html}\n</main>\n'
+        '<div id="empty" class="empty" hidden>No pairs match this filter.</div>\n'
+        f"<script>{JS}</script>\n"
+        "</body>\n</html>\n"
+    )
+
+
+def main() -> None:
+    results = load_json(RESULTS_PATH)
+    vault = load_jsonl(VAULT_PATH)
+    data = assemble(results, vault)
+    page = build_page(data)
+    os.makedirs("data", exist_ok=True)
+    with open(OUTPUT_PATH, "w", encoding="utf-8") as handle:
+        handle.write(page)
+
+    counts = data["counts"]
+    print(f"Wrote {OUTPUT_PATH}")
+    print(
+        f"  pairs={counts['all']} models={len(data['models'])} "
+        f"predictions={counts['predictions']} "
+        f"all_wrong={counts['all_wrong']} "
+        f"confident_misses={counts['confident']} "
+        f"disagreements={counts['disagreements']}"
+    )
+
+
+if __name__ == "__main__":
+    main()
