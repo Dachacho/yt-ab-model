@@ -21,11 +21,13 @@ import io
 import json
 import os
 import random
+import ssl
 import statistics
 import sys
 from typing import Any
 
 import aiohttp
+import certifi
 import yt_dlp
 from PIL import Image
 
@@ -192,8 +194,11 @@ async def download_all(video_ids: list[str]) -> set[str]:
     os.makedirs(THUMB_DIR, exist_ok=True)
     semaphore = asyncio.Semaphore(DOWNLOAD_CONCURRENCY)
     headers = {"User-Agent": "Mozilla/5.0 (compatible; yt-ab-model/1.0)"}
+    # The venv's Python has no usable system CA bundle, so use certifi's roots.
+    ssl_context = ssl.create_default_context(cafile=certifi.where())
+    connector = aiohttp.TCPConnector(ssl=ssl_context)
 
-    async with aiohttp.ClientSession(headers=headers) as session:
+    async with aiohttp.ClientSession(headers=headers, connector=connector) as session:
         results = await asyncio.gather(
             *(download_thumbnail(session, semaphore, vid) for vid in video_ids)
         )
