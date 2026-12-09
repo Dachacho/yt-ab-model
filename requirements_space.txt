@@ -1,0 +1,10 @@
+# Free CPU Hugging Face Space — SigLIP backend (DEMO_BACKEND=siglip)
+# GPU / ZeroGPU Space — also add: peft bitsandbytes (DEMO_BACKEND=direct7b)
+# In the Space repo, save this file as `requirements.txt`.
+gradio>=4.40
+torch
+transformers
+pillow
+numpy
+sentencepiece
+protobuf

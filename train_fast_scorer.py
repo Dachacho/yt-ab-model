@@ -61,7 +61,7 @@ EPS = 1e-12
 DEFAULT_ENSEMBLE_WEIGHTS = (0.70, 0.30)
 ENSEMBLE_GRID = ((1.0, 0.0), (0.75, 0.25), (0.70, 0.30), (0.50, 0.50), (0.0, 1.0))
 
-DEFAULT_WEIGHT_DECAYS = (0.01, 0.03, 0.1, 0.3, 1.0)
+DEFAULT_WEIGHT_DECAYS = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
 
 REFERENCE_BENCHMARKS = (
     ("Qwen3.8 Flash", 0.714),
@@ -118,6 +118,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=32, help="Encoding batch size.")
     parser.add_argument("--epochs", type=int, default=200, help="Full-batch training epochs.")
     parser.add_argument("--no-ensemble", action="store_true", help="Skip the 7B ensemble.")
+    parser.add_argument(
+        "--save-head",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Export the trained linear head (weights, temperature, model_id, "
+            "vault accuracy/Brier) to a compressed .npz for the Gradio demo."
+        ),
+    )
     parser.add_argument("--results-dir", default=DEFAULT_RESULTS_DIR, help="Where preds JSONs live.")
     parser.add_argument("--cache-path", default=DEFAULT_CACHE, help="Embedding cache .npz path.")
     parser.add_argument("--refresh-cache", action="store_true", help="Re-encode all embeddings.")
@@ -726,6 +735,45 @@ def save_payload(results_dir: str, filename: str, payload: dict) -> str:
     return path
 
 
+def export_head(model, path, temperature, model_id, metrics, hidden_dim=0) -> str:
+    """Write the tiny antisymmetric linear head for the Gradio demo.
+
+    The .npz holds exactly what ``app.py`` needs to score a pair offline:
+    a flat float32 weight vector, the fitted temperature, and provenance.
+    """
+    import numpy as np
+
+    if hidden_dim and hidden_dim > 0:
+        raise SystemExit(
+            "--save-head only supports the linear head (--hidden-dim 0); "
+            "the demo loads a single weight vector."
+        )
+
+    chunks = []
+    for _, parameter in model.named_parameters():
+        chunks.append(parameter.detach().float().cpu().numpy().reshape(-1))
+    if not chunks:
+        raise SystemExit("Model has no parameters to export.")
+    weights = np.concatenate(chunks).astype(np.float32)
+    if weights.ndim != 1 or weights.size == 0:
+        raise SystemExit("Trained head has no weights to export.")
+
+    if not str(path).endswith(".npz"):
+        path = f"{path}.npz"
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    np.savez_compressed(
+        path,
+        weights=weights,
+        temperature=np.float32(temperature),
+        model_id=np.array(str(model_id)),
+        vault_accuracy=np.float32(metrics.get("accuracy") or 0.0),
+        vault_brier=np.float32(metrics.get("brier") or 0.0),
+    )
+    return path
+
+
 def print_model_row(name: str, metrics: dict, extra: str = ""):
     accuracy = metrics.get("accuracy")
     brier = metrics.get("brier")
@@ -985,6 +1033,18 @@ def run(args) -> int:
     predictions, metrics = _prediction_records(
         vault_rows, p_vault, extras, note_prefix=prefix
     )
+
+    if args.save_head:
+        head_path = export_head(
+            model,
+            args.save_head,
+            temperature,
+            args.model_id,
+            metrics,
+            hidden_dim=args.hidden_dim,
+        )
+        size_kb = os.path.getsize(head_path) / 1024.0
+        print(f"\nWrote demo head: {head_path} ({size_kb:.1f} KB)")
 
     payload = {
         "label": "siglip_scorer",
