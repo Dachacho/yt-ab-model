@@ -9,18 +9,34 @@ For every configured channel this script:
   * downloads and normalises both thumbnails with aiohttp + Pillow,
   * randomly places the BANGER on side A or B and writes train/vault JSONL.
 
+By default the frozen benchmark vault (``data/vault.jsonl``) is loaded verbatim
+and never rewritten, and any existing ``data/train.jsonl`` records are preserved
+in order (including their ``pair_id`` values, so distilled targets stay valid).
+Only freshly scraped, non-overlapping pairs are appended. Thumbnails are stored
+as clean 16:9 frames: ``maxresdefault`` when available, otherwise ``hqdefault``
+with the 4:3 black letterbox bars cropped away.
+
 Run from the repository root:
 
     python scrape.py
+
+Other useful modes:
+
+    python scrape.py --recrop-thumbs     # fix letterboxing on existing thumbs only
+    python scrape.py --reset-vault       # rebuild the vault (dangerous for benchmarks)
+    python scrape.py --reset-train       # discard existing train records
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
+import glob
 import io
 import json
 import os
 import random
+import re
 import ssl
 import statistics
 import sys
@@ -29,11 +45,12 @@ from typing import Any
 import aiohttp
 import certifi
 import yt_dlp
-from PIL import Image
+from PIL import Image, ImageStat
 
 # --- Configuration ---------------------------------------------------------
 
 CHANNELS = [
+    # Original 10 channels.
     "https://www.youtube.com/@Fireship/videos",
     "https://www.youtube.com/@SunnyV2/videos",
     "https://www.youtube.com/@MagnatesMedia/videos",
@@ -44,6 +61,30 @@ CHANNELS = [
     "https://www.youtube.com/@fern-tv/videos",
     "https://www.youtube.com/@DrewGooden/videos",
     "https://www.youtube.com/@Wendoverproductions/videos",
+    # Expansion: packaging-heavy channels across tech, commentary, video essays,
+    # documentaries, finance/business, science, gaming/dev and storytelling.
+    "https://www.youtube.com/@Veritasium/videos",
+    "https://www.youtube.com/@kurzgesagt/videos",
+    "https://www.youtube.com/@LEMMiNO/videos",
+    "https://www.youtube.com/@johnnyharris/videos",
+    "https://www.youtube.com/@MarkRober/videos",
+    "https://www.youtube.com/@mkbhd/videos",
+    "https://www.youtube.com/@Mrwhosetheboss/videos",
+    "https://www.youtube.com/@ColdFusion/videos",
+    "https://www.youtube.com/@Coffeezilla/videos",
+    "https://www.youtube.com/@CleoAbram/videos",
+    "https://www.youtube.com/@3blue1brown/videos",
+    "https://www.youtube.com/@TwoMinutePapers/videos",
+    "https://www.youtube.com/@FoldingIdeas/videos",
+    "https://www.youtube.com/@EmpLemon/videos",
+    "https://www.youtube.com/@JacobGeller/videos",
+    "https://www.youtube.com/@RyanGeorge/videos",
+    "https://www.youtube.com/@EddyBurback/videos",
+    "https://www.youtube.com/@DannyGonzalez/videos",
+    "https://www.youtube.com/@JarvisJohnson/videos",
+    "https://www.youtube.com/@HalfasInteresting/videos",
+    "https://www.youtube.com/@RealLifeLore/videos",
+    "https://www.youtube.com/@Polymatter/videos",
 ]
 
 YDL_OPTS: dict[str, Any] = {
@@ -57,18 +98,67 @@ SKIP_NEWEST = 6          # newest uploads are still accumulating views
 MIN_DURATION = 65        # seconds; ignore anything shorter when duration is known
 BANGER_FACTOR = 2.5
 FLOP_FACTOR = 0.4
-MAX_PAIRS_PER_CHANNEL = 45
+MAX_PAIRS_PER_CHANNEL = 60
 
-TRAIN_SIZE = 400
-VAULT_SIZE = 50          # requires 450 total pairs; otherwise vault takes 50 and train the rest
+TRAIN_SIZE = 1000
+VAULT_SIZE = 50          # requires 1050 total pairs; otherwise vault takes 50 and train the rest
 
 THUMB_DIR = os.path.join("data", "thumbs")
 TRAIN_PATH = os.path.join("data", "train.jsonl")
 VAULT_PATH = os.path.join("data", "vault.jsonl")
 THUMB_URL = "https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+MAXRES_URL = "https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"
+
+MAX_THUMB_WIDTH = 640
+DARK_BAND_THRESHOLD = 18  # mean grayscale brightness below this counts as a bar
+LETTERBOX_BAND_FRACTION = 0.12
 
 DOWNLOAD_CONCURRENCY = 16
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+PAIR_ID_RE = re.compile(r"pair_(\d+)")
+
+
+# --- CLI -------------------------------------------------------------------
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Parse command-line switches."""
+    parser = argparse.ArgumentParser(
+        description="Scrape YouTube A/B packaging pairs and refresh the dataset."
+    )
+    parser.add_argument(
+        "--recrop-thumbs",
+        action="store_true",
+        help="crop letterbox bars from existing data/thumbs/*.jpg and exit (no scraping)",
+    )
+    parser.add_argument(
+        "--freeze-vault",
+        dest="freeze_vault",
+        action="store_true",
+        default=True,
+        help="keep data/vault.jsonl verbatim and exclude its videos from train (default)",
+    )
+    parser.add_argument(
+        "--reset-vault",
+        dest="freeze_vault",
+        action="store_false",
+        help="allow rebuilding data/vault.jsonl from freshly scraped pairs",
+    )
+    parser.add_argument(
+        "--keep-existing-train",
+        dest="keep_existing_train",
+        action="store_true",
+        default=True,
+        help="preserve existing data/train.jsonl records and pair_ids (default)",
+    )
+    parser.add_argument(
+        "--reset-train",
+        dest="keep_existing_train",
+        action="store_false",
+        help="discard existing data/train.jsonl records",
+    )
+    return parser.parse_args(argv)
 
 
 # --- yt-dlp helpers --------------------------------------------------------
@@ -155,7 +245,86 @@ def build_pairs(
     ]
 
 
-# --- Thumbnail download ----------------------------------------------------
+# --- Thumbnail handling ----------------------------------------------------
+
+
+def crop_letterbox(image: Image.Image) -> Image.Image:
+    """Remove 4:3 black letterbox bars from a thumbnail.
+
+    YouTube's ``hqdefault.jpg`` is 480x360 with ~45px black bars above and below
+    the real 16:9 frame. If the image is taller than 16:9 and both the top and
+    bottom 12% bands are dark, return a centred 16:9 crop. Otherwise return the
+    image unchanged (including images that are already 16:9).
+    """
+    width, height = image.size
+    target_h = round(width * 9 / 16)
+
+    # Already 16:9 (or wider); nothing to do.
+    if height <= target_h + 2:
+        return image
+
+    band = max(1, round(height * LETTERBOX_BAND_FRACTION))
+    gray = image.convert("L")
+    top_mean = ImageStat.Stat(gray.crop((0, 0, width, band))).mean[0]
+    bottom_mean = ImageStat.Stat(
+        gray.crop((0, height - band, width, height))
+    ).mean[0]
+
+    # Only crop when both bands look like solid letterbox bars.
+    if top_mean >= DARK_BAND_THRESHOLD or bottom_mean >= DARK_BAND_THRESHOLD:
+        return image
+
+    top = (height - target_h) // 2
+    return image.crop((0, top, width, top + target_h))
+
+
+def recrop_existing_thumbs() -> None:
+    """Crop letterbox bars in-place for every existing data/thumbs/*.jpg."""
+    paths = sorted(glob.glob(os.path.join(THUMB_DIR, "*.jpg")))
+    if not paths:
+        print(f"No thumbnails found in {THUMB_DIR}.", file=sys.stderr)
+        return
+
+    cropped = 0
+    skipped = 0
+    failed = 0
+    for path in paths:
+        try:
+            with Image.open(path) as source:
+                image = source.convert("RGB")
+            fixed = crop_letterbox(image)
+            if fixed.size == image.size:
+                skipped += 1
+                continue
+            fixed.save(path, "JPEG", quality=90)
+            cropped += 1
+        except Exception as exc:  # noqa: BLE001 - keep going across files
+            failed += 1
+            print(f"  ! recrop {path} failed: {exc}", file=sys.stderr)
+
+    print(
+        f"Recropped {cropped} thumbnails, skipped {skipped} already-16:9 files"
+        f"{f', {failed} failed' if failed else ''}."
+    )
+
+
+def _decode_image(payload: bytes) -> Image.Image | None:
+    """Decode image bytes into an RGB Pillow image, or None when invalid."""
+    try:
+        with Image.open(io.BytesIO(payload)) as image:
+            image.load()
+            return image.convert("RGB")
+    except Exception as exc:  # noqa: BLE001
+        print(f"  ! thumbnail payload not a valid image: {exc}", file=sys.stderr)
+        return None
+
+
+async def _fetch(session: aiohttp.ClientSession, url: str) -> bytes | None:
+    """GET a URL, returning bytes on HTTP 200 and None otherwise."""
+    async with session.get(url, timeout=HTTP_TIMEOUT) as response:
+        if response.status != 200:
+            return None
+        return await response.read()
 
 
 async def download_thumbnail(
@@ -163,28 +332,50 @@ async def download_thumbnail(
     semaphore: asyncio.Semaphore,
     video_id: str,
 ) -> bool:
-    """Download one hqdefault thumbnail, normalise it to RGB JPEG, return success."""
+    """Download one clean 16:9 thumbnail, normalise it to RGB JPEG, return success."""
     path = os.path.join(THUMB_DIR, f"{video_id}.jpg")
     if os.path.exists(path):
         return True
 
     async with semaphore:
+        image: Image.Image | None = None
+
+        # Prefer maxresdefault: already 16:9, no bars to remove.
         try:
-            async with session.get(
-                THUMB_URL.format(vid=video_id), timeout=HTTP_TIMEOUT
-            ) as response:
-                if response.status != 200:
-                    return False
-                payload = await response.read()
-        except Exception as exc:  # noqa: BLE001 - a single failure must not abort the run
-            print(f"  ! thumbnail {video_id} failed: {exc}", file=sys.stderr)
-            return False
+            payload = await _fetch(session, MAXRES_URL.format(vid=video_id))
+        except Exception as exc:  # noqa: BLE001 - fall back to hqdefault
+            print(f"  ! maxres {video_id} failed: {exc}", file=sys.stderr)
+            payload = None
+
+        if payload is not None:
+            candidate = _decode_image(payload)
+            if candidate is not None and candidate.width > 320:
+                if candidate.width > MAX_THUMB_WIDTH:
+                    scale = MAX_THUMB_WIDTH / candidate.width
+                    candidate = candidate.resize(
+                        (MAX_THUMB_WIDTH, max(1, round(candidate.height * scale))),
+                        Image.LANCZOS,
+                    )
+                image = candidate
+
+        # Fall back to hqdefault and crop away the 4:3 letterbox bars.
+        if image is None:
+            try:
+                payload = await _fetch(session, THUMB_URL.format(vid=video_id))
+            except Exception as exc:  # noqa: BLE001
+                print(f"  ! thumbnail {video_id} failed: {exc}", file=sys.stderr)
+                return False
+            if payload is None:
+                return False
+            image = _decode_image(payload)
+            if image is None:
+                return False
+            image = crop_letterbox(image)
 
     try:
-        with Image.open(io.BytesIO(payload)) as image:
-            image.convert("RGB").save(path, "JPEG", quality=90)
+        image.save(path, "JPEG", quality=90)
     except Exception as exc:  # noqa: BLE001
-        print(f"  ! thumbnail {video_id} not a valid image: {exc}", file=sys.stderr)
+        print(f"  ! thumbnail {video_id} could not be saved: {exc}", file=sys.stderr)
         return False
     return True
 
@@ -240,18 +431,96 @@ def make_record(pair: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def load_jsonl(path: str) -> list[dict[str, Any]]:
+    """Load JSONL records, skipping blank lines. Missing files yield []."""
+    if not os.path.exists(path):
+        return []
+    records: list[dict[str, Any]] = []
+    with open(path, "r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line:
+                records.append(json.loads(line))
+    return records
+
+
 def write_jsonl(path: str, records: list[dict[str, Any]]) -> None:
     with open(path, "w", encoding="utf-8") as handle:
         for record in records:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+def thumb_video_id(path: str) -> str:
+    """Extract the YouTube video ID from a ``data/thumbs/<id>.jpg`` path."""
+    return os.path.splitext(os.path.basename(path))[0]
+
+
+def record_video_ids(record: dict[str, Any]) -> set[str]:
+    """Return the video IDs referenced by a record's thumbnails."""
+    ids: set[str] = set()
+    for key in ("thumb_a", "thumb_b"):
+        path = record.get(key)
+        if path:
+            ids.add(thumb_video_id(path))
+    return ids
+
+
+def highest_pair_index(records: list[dict[str, Any]]) -> int:
+    """Return the highest numeric suffix among ``pair_NNNN`` ids, or -1."""
+    highest = -1
+    for record in records:
+        match = PAIR_ID_RE.fullmatch(str(record.get("pair_id", "")))
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return highest
+
+
+def assign_pair_ids(records: list[dict[str, Any]], start: int) -> int:
+    """Assign sequential pair ids from ``start``; return the next index."""
+    index = start
+    for record in records:
+        record["pair_id"] = f"pair_{index:04d}"
+        index += 1
+    return index
+
+
 # --- Entry point -----------------------------------------------------------
 
 
 def main() -> None:
+    args = parse_args()
+
+    if args.recrop_thumbs:
+        recrop_existing_thumbs()
+        return
+
     random.seed(42)
     os.makedirs(THUMB_DIR, exist_ok=True)
+
+    # Load the frozen benchmark vault verbatim when present.
+    vault_exists = os.path.exists(VAULT_PATH)
+    vault_frozen = args.freeze_vault and vault_exists
+    vault_records = load_jsonl(VAULT_PATH) if vault_frozen else []
+
+    # Keep existing train records (and their pair ids) unless explicitly reset.
+    existing_train = load_jsonl(TRAIN_PATH) if args.keep_existing_train else []
+
+    reserved_ids: set[str] = set()
+    for record in vault_records:
+        reserved_ids |= record_video_ids(record)
+    for record in existing_train:
+        reserved_ids |= record_video_ids(record)
+
+    if vault_frozen:
+        print(
+            f"Vault frozen: keeping {len(vault_records)} records verbatim from {VAULT_PATH}.",
+            file=sys.stderr,
+        )
+    if existing_train:
+        print(
+            f"Keeping {len(existing_train)} existing train records from {TRAIN_PATH}.",
+            file=sys.stderr,
+        )
 
     raw_pairs: list[dict[str, Any]] = []
 
@@ -274,7 +543,7 @@ def main() -> None:
         )
 
     if not raw_pairs:
-        print("No pairs could be built; aborting.", file=sys.stderr)
+        print("No pairs could be built; aborting without touching data files.", file=sys.stderr)
         return
 
     video_ids = sorted(
@@ -285,33 +554,59 @@ def main() -> None:
     downloaded = asyncio.run(download_all(video_ids))
     print(f"{len(downloaded)}/{len(video_ids)} thumbnails downloaded.", file=sys.stderr)
 
-    records: list[dict[str, Any]] = []
+    new_records: list[dict[str, Any]] = []
     for pair in raw_pairs:
-        if pair["banger"]["id"] in downloaded and pair["flop"]["id"] in downloaded:
-            records.append(make_record(pair))
+        banger_id = pair["banger"]["id"]
+        flop_id = pair["flop"]["id"]
+        if banger_id in reserved_ids or flop_id in reserved_ids:
+            continue  # never reuse a frozen-vault or existing-train video
+        if banger_id in downloaded and flop_id in downloaded:
+            new_records.append(make_record(pair))
 
-    if not records:
-        print("Every pair had a missing thumbnail; aborting.", file=sys.stderr)
+    if not new_records and not existing_train:
+        print("No fresh non-overlapping pairs; aborting.", file=sys.stderr)
         return
 
-    random.shuffle(records)
-    for index, record in enumerate(records):
-        record["pair_id"] = f"pair_{index:04d}"
+    random.shuffle(new_records)
 
-    total = len(records)
-    if total >= TRAIN_SIZE + VAULT_SIZE:
-        train, vault = records[:TRAIN_SIZE], records[TRAIN_SIZE : TRAIN_SIZE + VAULT_SIZE]
+    # Existing records stay first and in order; only new pairs fill the rest.
+    existing_train = existing_train[:TRAIN_SIZE]
+    train_slots = max(0, TRAIN_SIZE - len(existing_train))
+    new_train = new_records[:train_slots]
+    leftover = new_records[train_slots:]
+
+    next_index = highest_pair_index(existing_train + vault_records) + 1
+    next_index = assign_pair_ids(new_train, next_index)
+
+    # Rebuild the vault only when it is missing or explicitly reset.
+    new_vault: list[dict[str, Any]] = []
+    if not vault_frozen:
+        new_vault = leftover[:VAULT_SIZE]
+        assign_pair_ids(new_vault, next_index)
+        vault_records = new_vault
+
+    train = existing_train + new_train
+    if not train:
+        print("Train set would be empty; leaving files untouched.", file=sys.stderr)
+        return
+
+    if new_train or not os.path.exists(TRAIN_PATH):
+        write_jsonl(TRAIN_PATH, train)
+        train_status = "wrote"
     else:
-        vault_count = min(VAULT_SIZE, total)
-        train = records[: total - vault_count]
-        vault = records[total - vault_count :]
+        train_status = "left untouched (no new pairs)"
 
-    write_jsonl(TRAIN_PATH, train)
-    write_jsonl(VAULT_PATH, vault)
+    if vault_frozen:
+        vault_status = "frozen (verbatim)"
+    elif new_vault:
+        write_jsonl(VAULT_PATH, new_vault)
+        vault_status = "rebuilt"
+    else:
+        vault_status = "left untouched (no new vault pairs)"
 
     print(
-        f"\nWrote {len(train)} pairs to {TRAIN_PATH} and "
-        f"{len(vault)} pairs to {VAULT_PATH} (from {total} valid pairs)."
+        f"\nTrain {train_status}: {len(train)} pairs ({len(existing_train)} kept + "
+        f"{len(new_train)} new). Vault {vault_status}: {len(vault_records)} pairs."
     )
 
 
