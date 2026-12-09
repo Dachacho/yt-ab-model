@@ -360,10 +360,31 @@ def assemble(
 # --- HTML pieces -----------------------------------------------------------
 
 
-def render_side(label: str, title: str, thumb: str, views: int, winner: bool) -> str:
+def thumb_source(thumb: str, public_thumbs: bool = False) -> str:
+    """Resolve a thumbnail path to a local relative URL or YouTube's CDN.
+
+    Local builds keep the existing ``thumbs/<file>.jpg`` layout. Public
+    builds point at YouTube's public CDN so the page is fully self-contained
+    and can be served from GitHub Pages.
+    """
+    filename = os.path.basename(thumb)
+    if public_thumbs:
+        video_id = os.path.splitext(filename)[0]
+        return f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
+    return "thumbs/" + filename
+
+
+def render_side(
+    label: str,
+    title: str,
+    thumb: str,
+    views: int,
+    winner: bool,
+    public_thumbs: bool = False,
+) -> str:
     classes = "side winner" if winner else "side"
     badge = '<span class="win-badge">WINNER</span>' if winner else ""
-    source = "thumbs/" + os.path.basename(thumb)
+    source = thumb_source(thumb, public_thumbs)
     return f"""
         <div class="{classes}">
           {badge}
@@ -425,6 +446,7 @@ def render_card(
     model_aliases: list[str],
     free_aliases: set[str],
     local_aliases: set[str],
+    public_thumbs: bool = False,
 ) -> str:
     tags = []
     if pair["all_wrong"]:
@@ -457,8 +479,8 @@ def render_card(
         {tag_html}
       </div>
       <div class="matchup">
-        {render_side("A", pair["title_a"], pair["thumb_a"], pair["views_a"], pair["winner"] == "A")}
-        {render_side("B", pair["title_b"], pair["thumb_b"], pair["views_b"], pair["winner"] == "B")}
+        {render_side("A", pair["title_a"], pair["thumb_a"], pair["views_a"], pair["winner"] == "A", public_thumbs)}
+        {render_side("B", pair["title_b"], pair["thumb_b"], pair["views_b"], pair["winner"] == "B", public_thumbs)}
       </div>
       <div class="models">{models_html}</div>
     </article>"""
@@ -613,6 +635,8 @@ body {
 .page-head { max-width: 1320px; margin: 0 auto; padding: 28px 20px 6px; }
 h1 { margin: 0 0 6px; font-size: 26px; }
 .sub { color: var(--muted); font-size: 13px; }
+.sub a { color: #93c5fd; text-decoration: none; border-bottom: 1px solid rgba(147, 197, 253, .35); }
+.sub a:hover { color: #bfdbfe; border-bottom-color: #bfdbfe; }
 .stat-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
 .stat {
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
@@ -800,7 +824,7 @@ apply('all');
 """
 
 
-def build_page(data: dict) -> str:
+def build_page(data: dict, public_thumbs: bool = False) -> str:
     generated = __import__("time").strftime("%Y-%m-%d %H:%M UTC", __import__("time").gmtime())
     cards_html = "".join(
         render_card(
@@ -808,23 +832,37 @@ def build_page(data: dict) -> str:
             data["models"],
             data["free_aliases"],
             data["local_aliases"],
+            public_thumbs,
         )
         for pair in data["pairs"]
     )
     summary_html = render_summary(data)
     filters_html = render_filters(data)
 
+    if public_thumbs:
+        title = "YouTube A/B Packaging Benchmark — Local 7B vs Frontier VLMs"
+        subtitle = (
+            f'Generated {esc(generated)} &middot; '
+            f'{len(data["pairs"])} vault pairs &middot; {len(data["models"])} models &middot; '
+            '<a href="https://github.com/Dachacho/yt-ab-model">github.com/Dachacho/yt-ab-model</a>'
+        )
+    else:
+        title = "Blind A/B Benchmark Review"
+        subtitle = (
+            f'Generated {esc(generated)} &middot; '
+            f'{len(data["pairs"])} vault pairs &middot; {len(data["models"])} models'
+        )
+
     return (
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
         '<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        "<title>Blind A/B Benchmark Review</title>\n"
+        f"<title>{esc(title)}</title>\n"
         f"<style>{CSS}</style>\n"
         "</head>\n<body>\n"
         '<header class="page-head">\n'
-        "  <h1>Blind A/B Benchmark Review</h1>\n"
-        f'  <div class="sub">Generated {esc(generated)} &middot; '
-        f'{len(data["pairs"])} vault pairs &middot; {len(data["models"])} models</div>\n'
+        f"  <h1>{esc(title)}</h1>\n"
+        f'  <div class="sub">{subtitle}</div>\n'
         "</header>\n"
         f"{summary_html}\n"
         f"{filters_html}\n"
@@ -862,13 +900,22 @@ def main() -> None:
         action="store_true",
         help="ignore local *_preds.json and render frontier models only",
     )
+    parser.add_argument(
+        "--public-thumbs",
+        action="store_true",
+        help=(
+            "load thumbnails from YouTube's public CDN "
+            "(https://i.ytimg.com/vi/<id>/hqdefault.jpg) for a "
+            "self-contained GitHub Pages build"
+        ),
+    )
     args = parser.parse_args()
 
     results = load_json(args.results)
     vault = load_jsonl(args.vault)
     local_models = [] if args.frontier_only else load_local_models(args.results_dir)
     data = assemble(results, vault, local_models)
-    page = build_page(data)
+    page = build_page(data, public_thumbs=args.public_thumbs)
 
     output_dir = os.path.dirname(args.output) or "."
     os.makedirs(output_dir, exist_ok=True)
