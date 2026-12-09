@@ -1,15 +1,17 @@
 # YouTube A/B Packaging Dataset + RL Pipeline
 
 [![Interactive Benchmark](https://img.shields.io/badge/Live%20Benchmark-17%20Models%20%28GitHub%20Pages%29-10B981?style=flat-square)](https://dachacho.github.io/yt-ab-model/)
+[![Hugging Face LoRA](https://img.shields.io/badge/HF%20Weights-Direct%207B%20%2882%25%29-FFD21E?style=flat-square&logo=huggingface&logoColor=black)](https://huggingface.co/mgeli2/yt-ab-qwen2.5-vl-7b-direct)
 [![Open Demo in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Dachacho/yt-ab-model/blob/main/notebooks/demo.ipynb)
 
 End-to-end pipeline for building a YouTube thumbnail/title A/B dataset,
 benchmarking frontier vision models blind, and post-training Qwen2.5-VL (3B and
 7B) for packaging prediction.
 
-- **Interactive 17-model benchmark explorer (live):** [dachacho.github.io/yt-ab-model](https://dachacho.github.io/yt-ab-model/) — browse all 50 blind test pairs across frontier & local models (`docs/index.html`)
-- **Free 24/7 Gradio demo (HF Spaces CPU):** `app.py` + `models/siglip_head.npz` (6.5 KB head on frozen 203M SigLIP; 70% / 0.1663 Brier, `<1s` on CPU)
-- **Full 82% Direct 7B Gradio demo:** open `notebooks/demo.ipynb` on a free Colab/Kaggle T4 GPU (or set `DEMO_BACKEND=direct7b` in `app.py` with your HF adapter uploaded via `upload_hf.py`)
+- **Interactive 17-model benchmark explorer (live, $0):** [dachacho.github.io/yt-ab-model](https://dachacho.github.io/yt-ab-model/) — browse all 50 blind test pairs across frontier & local models (`docs/index.html`)
+- **Open Direct 7B LoRA weights (live, $0):** [huggingface.co/mgeli2/yt-ab-qwen2.5-vl-7b-direct](https://huggingface.co/mgeli2/yt-ab-qwen2.5-vl-7b-direct) (**82.0%** accuracy / **0.1415** Brier, trained teacher-free)
+- **Full 82% Direct 7B Gradio demo ($0 on Colab/Kaggle T4):** open [`notebooks/demo.ipynb`](notebooks/demo.ipynb) and hit Run All
+- **Local Gradio UI:** run `app.py` locally with the bundled 6.5 KB `models/siglip_head.npz` (or on a GPU with `DEMO_BACKEND=direct7b`)
 
 ## Pipeline at a glance
 
