@@ -18,11 +18,12 @@ packaging prediction.
 
 | Phase | Status |
 | --- | --- |
-| Dataset + audit | Complete |
+| Dataset + audit | Complete; `scrape.py` v2 crops letterbox bars, freezes the 50-pair vault, and scales to 600–1,000+ pairs |
 | Blind frontier eval | Complete |
-| GRPO on free T4 | **Not viable** (16 GB VRAM / runtime limits); kept for reference and L4/A100 |
-| DPO on free T4 | Ready |
-| Distilled SFT on free T4 | Ready; 137 distilled targets prepared and zipped |
+| GRPO on free T4 | **Not viable** (16 GB VRAM / runtime limits); 3B reference run kept (A-collapse) |
+| DPO on 3B | Complete; 46.0% accuracy, but A-collapse on the raw base |
+| Distilled SFT on 3B | Complete; 60.0% accuracy with balanced A/B picks |
+| Distilled SFT on 7B | Ready to run; notebook defaults to `MODEL_SIZE = "7b"` with matched raw + swap evals |
 
 ### GRPO free-tier note
 
@@ -35,22 +36,27 @@ L4/A100 users and for reference, but free-tier users should use
 
 Current snapshot:
 
-- `data/train.jsonl` — **137** preference pairs
+- `data/train.jsonl` — **137** preference pairs (scalable to ~600–1,000+)
 - `data/train_distilled.jsonl` — **137** GPT-6 Luna distilled SFT targets
-- `data/vault.jsonl` — **50** held-out pairs
-- `data/thumbs/` — **375** normalised YouTube `hqdefault` JPEGs (480x360)
+- `data/vault.jsonl` — **50** held-out pairs (frozen across re-scrapes)
+- `data/thumbs/` — **375** normalised YouTube `hqdefault` JPEGs (480×360
+  canvas, black letterbox bars cropped)
 - `yt_data.zip` — portable Colab archive (gitignored) containing train, vault,
   distilled targets, and thumbs
 
-The pipeline supports the original ~400-pair target; the current snapshot has
-137 train pairs. Re-run `scrape.py` to grow it, then re-run `distill_train.py`.
+The pipeline supports ~600–1,000+ training pairs. `scrape.py` preserves the
+original 50-pair `vault.jsonl` on re-runs, so the benchmark stays comparable as
+the training set grows. Re-run `scrape.py` to add pairs, then re-run
+`distill_train.py`; cached teacher labels are kept by content key, so only new
+pairs are distilled.
 
 Regenerate:
 
 ```bash
 .venv/bin/python scrape.py
+.venv/bin/python scrape.py --recrop-thumbs   # existing thumbs only, after a crop change
 .venv/bin/python audit.py
-.venv/bin/python distill_train.py                 # writes train_distilled + re-zips yt_data.zip
+.venv/bin/python distill_train.py            # writes train_distilled + re-zips yt_data.zip
 ```
 
 `data/`, `*.jsonl`, `*.jpg`, `*.png`, and `*.zip` are gitignored; generated
@@ -61,10 +67,16 @@ artifacts stay local.
 ### Phase 1 — dataset
 
 ```bash
-.venv/bin/python scrape.py
+.venv/bin/python scrape.py               # scale via TRAIN_SIZE; freezes the 50-pair vault
+.venv/bin/python scrape.py --recrop-thumbs   # re-crop existing thumbs after a crop change
 .venv/bin/python audit.py
 open data/audit.html
 ```
+
+`scrape.py` downloads `hqdefault` thumbnails (4:3 canvas) and crops the black
+letterbox bars before saving. The 50-pair `data/vault.jsonl` is preserved across
+re-runs, so growing `train.jsonl` to ~600–1,000+ pairs does not disturb the
+benchmark.
 
 ### Phase 2 — blind frontier benchmark
 
@@ -95,11 +107,23 @@ open data/eval_review.html
    ```
 
    This reads `data/train.jsonl`, writes `data/train_distilled.jsonl` (async,
-   resumable), and re-zips `yt_data.zip` with the distilled file.
+   resumable), and re-zips `yt_data.zip` with the distilled file. Cached teacher
+   labels are kept by content key, so growing `train.jsonl` only distils the new
+   pairs.
 
 2. Upload the updated `yt_data.zip` to `My Drive/yt_ab_rl/yt_data.zip`.
-3. Open `notebooks/train_sft.ipynb` in Colab with a **T4 GPU**.
-4. Run top to bottom. Outputs go to `runs/{MODE}_sft/`.
+3. Open `notebooks/train_sft.ipynb` in Colab with a **T4 GPU** (or L4/A100 for 7B).
+4. Run top to bottom. Outputs go to `runs/{MODE}_sft_{MODEL_SIZE}/` (e.g., `runs/both_sft_7b/`).
+
+The v2 notebook defaults to `MODEL_SIZE = "7b"` (set it to `"3b"` for the T4-safe
+path) and:
+
+- evaluates a fresh model-matched raw baseline (`raw_7b_preds.json`) instead of
+  reusing the 3B GRPO baseline;
+- trains at the model's matched image resolution with A/B swap augmentation and
+  assistant-only loss masking;
+- runs a double-pass flipped logit evaluation (`*_swap_preds.json`) to cancel
+  position bias in the A/B prompt order.
 
 ## Results
 
@@ -121,12 +145,22 @@ Qwen's missing pair was blocked by its upstream image content filter.
 Drop the downloaded prediction files into [`results/`](results/) and update the
 rows from each file's `metrics` block:
 
-| Run | Source file | Accuracy | Brier | Invalid | Status |
+| Run | Source file | Accuracy | Brier | Invalid | Notes |
 | --- | --- | ---: | ---: | ---: | --- |
-| `raw_3b` | `results/raw_3b_preds.json` | TBD | TBD | TBD | Drop in |
-| `grpo_3b` | `results/grpo_3b_preds.json` | n/a | n/a | n/a | Did not complete on free T4 |
-| `dpo_3b` | `results/dpo_3b_preds.json` | TBD | TBD | TBD | Drop in |
-| `sft_3b` | `results/sft_3b_preds.json` | TBD | TBD | TBD | Drop in after SFT |
+| `raw_3b` | `results/raw_3b_preds.json` | TBD | TBD | TBD | Not yet dropped in |
+| `grpo_3b` | `results/trained_3b_preds.json` | 52.0% | 0.3596 | 1 | **A-collapse** — 0/22 B recall (2 generations) |
+| `dpo_3b` | `results/dpo_3b_preds.json` | 46.0% | 0.2667 | 5 | **A-collapse** — 0/22 B recall; DPO ran on the raw base with frozen vision |
+| `sft_3b` | `results/sft_3b_preds.json` | 60.0% | 0.3037 | 0 | Balanced 28 A / 22 B picks; Brier is overconfident |
+| `raw_7b` | `results/raw_7b_preds.json` | TBD | TBD | TBD | Pending fresh 7B raw baseline (model-matched) |
+| `sft_7b` | `results/sft_7b_preds.json` | TBD | TBD | TBD | Pending 7B SFT |
+| `raw_7b_swap` | `results/raw_7b_swap_preds.json` | TBD | TBD | TBD | Pending double-pass flipped logit eval |
+| `sft_7b_swap` | `results/sft_7b_swap_preds.json` | TBD | TBD | TBD | Pending double-pass flipped logit eval |
+
+The 3B numbers show the core failure mode: GRPO and DPO both collapse to nearly
+always picking A (0/22 B recall), while SFT fixes the balance (28 A / 22 B) but
+is still overconfident (Brier 0.3037 at 60.0% accuracy). The 7B rows are
+placeholders for the v2 runs; drop the files in and fill them from each JSON's
+`metrics` block.
 
 `results/README.md` lists the exact Drive paths and file names.
 

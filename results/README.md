@@ -1,14 +1,30 @@
 # Results drop-in
 
 Download the Drive prediction JSONs and place them here with these names
-(`MODE = "both"` shown; adjust the folder names if you used another mode):
+(`MODE = "both"` shown; adjust the folder names if you used another mode).
+
+## 3B runs
 
 | Place here | Download from Drive |
 | --- | --- |
-| `raw_3b_preds.json` | `yt_ab_rl/runs/both/raw_3b_preds.json` |
-| `grpo_3b_preds.json` | `yt_ab_rl/runs/both/trained_3b_preds.json` (rename; only if GRPO completed) |
+| `trained_3b_preds.json` | `yt_ab_rl/runs/both/trained_3b_preds.json` (GRPO; A-collapse) |
 | `dpo_3b_preds.json` | `yt_ab_rl/runs/both_dpo/dpo_3b_preds.json` |
 | `sft_3b_preds.json` | `yt_ab_rl/runs/both_sft/sft_3b_preds.json` |
+
+`raw_3b_preds.json` is the matching 3B raw baseline
+(`yt_ab_rl/runs/both/raw_3b_preds.json`) and is still missing.
+
+## 7B runs (v2, `MODEL_SIZE = "7b"`)
+
+| Place here | Download from Drive |
+| --- | --- |
+| `raw_7b_preds.json` | `yt_ab_rl/runs/both_sft_7b/raw_7b_preds.json` |
+| `raw_7b_swap_preds.json` | `yt_ab_rl/runs/both_sft_7b/raw_7b_swap_preds.json` |
+| `sft_7b_preds.json` | `yt_ab_rl/runs/both_sft_7b/sft_7b_preds.json` |
+| `sft_7b_swap_preds.json` | `yt_ab_rl/runs/both_sft_7b/sft_7b_swap_preds.json` |
+
+The `*_swap` files come from the double-pass flipped logit evaluation, which
+cancels position bias in the A/B prompt order.
 
 Each file is the payload written by the evaluation cells:
 
