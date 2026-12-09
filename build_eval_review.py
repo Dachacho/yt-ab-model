@@ -158,10 +158,10 @@ def format_swap_note(record: dict) -> str:
 
 def badge_html(is_free: bool, is_local: bool) -> str:
     if is_free:
-        return '<span class="tag tag-free">FREE</span>'
+        return '<span class="tag tag-free">[free]</span>'
     if is_local:
-        return '<span class="tag tag-local">LOCAL</span>'
-    return '<span class="tag tag-frontier">FRONTIER</span>'
+        return '<span class="tag tag-local">[local]</span>'
+    return '<span class="tag tag-frontier">[frontier]</span>'
 
 
 def excerpt_text(text: str, limit: int = 160) -> str:
@@ -393,33 +393,30 @@ def render_side(
     public_thumbs: bool = False,
 ) -> str:
     classes = "side is-winner" if winner else "side"
-    badge = '<span class="winner-flag">Winner</span>' if winner else ""
+    badge = '<span class="winner-flag">winner</span>' if winner else ""
     source = thumb_source(thumb, public_thumbs)
     return f"""
         <div class="{classes}">
-          <div class="side-top"><span class="side-label">Option {label}</span></div>
           <figure class="thumb">
             {badge}
             <img src="{esc(source)}" alt="Thumbnail {label}" loading="lazy">
           </figure>
-          <h3>{esc(title)}</h3>
-          <div class="side-views"><strong>{format_views(views)}</strong> views
-            <span class="exact">({int(views):,})</span></div>
+          <p class="side-title" title="{esc(title)}">{esc(title)}</p>
+          <p class="side-views">{format_views(views)} views</p>
         </div>"""
 
 
 def render_model(
     alias: str, prediction: dict, is_free: bool, is_local: bool
 ) -> str:
-    tag = badge_html(is_free, is_local)
-
     if prediction.get("missing"):
-        reason = esc(prediction.get("error", "")[:240])
+        reason = esc(prediction.get("error", "")[:200])
         return f"""
         <div class="verdict is-missing">
-          <div class="v-head">
-            <span class="v-name">{esc(alias)}{tag}</span>
-            <span class="v-pick">No prediction</span>
+          <div class="v-row">
+            <span class="v-name">{esc(alias)}</span>
+            <span class="v-pick">n/a</span>
+            <span class="v-plus" aria-hidden="true"></span>
           </div>
           <p class="v-note">{reason}</p>
         </div>"""
@@ -429,32 +426,34 @@ def render_model(
     thought = esc(prediction["thought"])
     if prediction.get("swap_note"):
         thought += f'\n<span class="swap-note">{esc(prediction["swap_note"])}</span>'
-    endpoint = esc(prediction.get("endpoint", ""))
-    gist = excerpt_text(prediction.get("thought", ""))
 
     if invalid:
         state = "is-invalid"
-        pick_html = '<span class="v-pick">Invalid</span>'
+        pick_html = '<span class="v-pick">invalid</span>'
     else:
         state = "is-correct" if prediction["correct"] else "is-wrong"
-        mark = "✓" if prediction["correct"] else "✗"
+        mark = "&#10003;" if prediction["correct"] else "&#10007;"
         pick_html = (
             f'<span class="v-pick">{mark} {esc(prediction["pick"])} '
-            f'<span class="v-conf">· {confidence:.0f}%</span></span>'
+            f'{confidence:.0f}%</span>'
         )
 
     return f"""
         <details class="verdict {state}">
-          <summary>
-            <span class="v-name">{esc(alias)}{tag}</span>
+          <summary class="v-row">
+            <span class="v-name">{esc(alias)}</span>
             {pick_html}
             <span class="v-plus" aria-hidden="true"></span>
-            <span class="v-excerpt">{gist}</span>
           </summary>
           <div class="v-thought">{thought}</div>
-          <div class="v-meta">Brier {prediction['brier_error']:.4f}
-            <span class="v-sep">·</span> {endpoint}</div>
+          <div class="v-meta">brier {prediction['brier_error']:.4f}</div>
         </details>"""
+
+
+def format_ratio(value: float) -> str:
+    if value >= 100:
+        return f"{value:.0f}"
+    return f"{value:.1f}".rstrip("0").rstrip(".")
 
 
 def display_pair_id(value: str) -> str:
@@ -471,9 +470,9 @@ def render_card(
 ) -> str:
     tags = []
     if pair["all_wrong"]:
-        tags.append('<span class="tag tag-bad">All models wrong</span>')
+        tags.append('<span class="tag tag-bad">all wrong</span>')
     if pair["disagreement"] > 1:
-        tags.append('<span class="tag tag-muted">Disagreement</span>')
+        tags.append('<span class="tag tag-split">split</span>')
     tag_html = "".join(tags)
 
     models_html = "".join(
@@ -494,20 +493,16 @@ def render_card(
       data-max-miss-error="{pair['max_miss_error']:.6f}"
       data-disagreement="{pair['disagreement']}">
       <header class="card-head">
-        <span class="card-id">Pair {esc(display_pair_id(pair['pair_id']))}</span>
-        <span class="card-sep">&middot;</span>
+        <span class="card-id">#{esc(display_pair_id(pair['pair_id']))}</span>
+        <span class="card-sep">·</span>
         <span class="card-channel">{esc(pair['channel'])}</span>
-        <span class="card-sep">&middot;</span>
-        <span class="card-ratio">{pair['ratio']:.1f}&times; view ratio</span>
+        <span class="card-sep">·</span>
+        <span class="card-ratio">{format_ratio(pair['ratio'])}&times;</span>
         <span class="card-tags">{tag_html}</span>
       </header>
       <div class="matchup">
         {render_side("A", pair["title_a"], pair["thumb_a"], pair["views_a"], pair["winner"] == "A", public_thumbs)}
         {render_side("B", pair["title_b"], pair["thumb_b"], pair["views_b"], pair["winner"] == "B", public_thumbs)}
-      </div>
-      <div class="verdicts-head">
-        <h4>Model verdicts</h4>
-        <span>{len(model_aliases)} models</span>
       </div>
       <div class="verdicts">{models_html}</div>
     </article>"""
@@ -552,8 +547,8 @@ def render_leaderboard(rows: list[dict]) -> str:
           <table class="leaderboard">
             <thead>
               <tr>
-                <th>#</th><th>Model</th><th>Accuracy</th><th>Brier</th>
-                <th>% A</th><th>% B</th><th>N</th><th>Err</th>
+                <th>#</th><th>model</th><th>accuracy</th><th>brier</th>
+                <th>%a</th><th>%b</th><th>n</th><th>err</th>
               </tr>
             </thead>
             <tbody>{''.join(body)}</tbody>
@@ -569,7 +564,7 @@ def render_channel_table(
     local_aliases: set[str],
 ) -> str:
     header = "".join(
-        f'<th class="c-model">{esc(alias)}{badge_html(alias in free_aliases, alias in local_aliases)}</th>'
+        f'<th class="c-model">{esc(alias)}</th>'
         for alias in model_aliases
     )
     body = []
@@ -604,7 +599,7 @@ def render_channel_table(
         <div class="table-scroll">
           <table class="matrix">
             <thead>
-              <tr><th class="c-channel">Channel</th><th class="num">Pairs</th>{header}</tr>
+              <tr><th class="c-channel">channel</th><th class="num">pairs</th>{header}</tr>
             </thead>
             <tbody>{''.join(body)}</tbody>
           </table>
@@ -615,48 +610,46 @@ def render_channel_table(
 def render_summary(data: dict) -> str:
     counts = data["counts"]
     return f"""
-    <section class="standings" aria-labelledby="leaderboard-title">
-      <div class="section-head">
-        <div>
-          <div class="section-label">01 / Standings</div>
-          <h2 id="leaderboard-title">Leaderboard</h2>
-        </div>
-        <div class="section-note">{len(data['models'])} models · accuracy, then Brier</div>
+    <section class="block" aria-labelledby="leaderboard-title">
+      <div class="sec-head">
+        <h2 id="leaderboard-title">leaderboard</h2>
+        <span class="sec-note">{len(data['models'])} models · accuracy, then brier</span>
       </div>
       {render_leaderboard(data['leaderboard'])}
-      <p class="table-note">{counts['predictions']} predictions across {counts['all']} pairs
-        · LOCAL marks our Qwen2.5-VL &amp; SigLIP runs · {counts['errors']} missing</p>
+      <p class="table-note">{counts['predictions']} predictions · {counts['errors']} missing</p>
     </section>
-    <section class="channels" aria-labelledby="matrix-title">
-      <div class="section-head">
-        <div>
-          <div class="section-label">02 / Channel matrix</div>
-          <h2 id="matrix-title">Per-channel accuracy</h2>
-        </div>
-        <div class="section-note">{len(data['channel_rows'])} channels × {len(data['models'])} models</div>
+    <section class="block" aria-labelledby="matrix-title">
+      <div class="sec-head">
+        <h2 id="matrix-title">per-channel</h2>
+        <span class="sec-note">{len(data['channel_rows'])} channels × {len(data['models'])} models</span>
       </div>
       {render_channel_table(data['channel_rows'], data['models'], data['free_aliases'], data['local_aliases'])}
-      <div class="legend" aria-label="Accuracy tone legend">
-        <span><i class="sw-hi"></i>High &ge; 67%</span>
-        <span><i class="sw-mid"></i>Mid 50&ndash;66%</span>
-        <span><i class="sw-lo"></i>Low &lt; 50%</span>
-        <span class="legend-note">n beside each score</span>
-      </div>
     </section>"""
 
 
 def render_filters(data: dict) -> str:
     counts = data["counts"]
+    def tab(value: str, label: str, count: int, active: bool = False) -> str:
+        pressed = "true" if active else "false"
+        state = " active" if active else ""
+        return (
+            f'<button class="filter{state}" data-filter="{value}" '
+            f'aria-pressed="{pressed}">{label} <span class="filter-count">{count}</span></button>'
+        )
+
     return f"""
     <div class="filter-bar">
       <div class="filter-inner">
         <div class="filter-tabs" role="group" aria-label="Filter pairs">
-          <button class="filter active" data-filter="all" aria-pressed="true">All Pairs <span class="filter-count">{counts['all']}</span></button>
-          <button class="filter" data-filter="all-wrong" aria-pressed="false">All Wrong <span class="filter-count">{counts['all_wrong']}</span></button>
-          <button class="filter" data-filter="confident" aria-pressed="false">Confident Misses <span class="filter-count">{counts['confident']}</span></button>
-          <button class="filter" data-filter="disagreements" aria-pressed="false">Disagreements <span class="filter-count">{counts['disagreements']}</span></button>
+          {tab('all', 'all', counts['all'], True)}
+          <span class="fsep" aria-hidden="true">·</span>
+          {tab('all-wrong', 'wrong', counts['all_wrong'])}
+          <span class="fsep" aria-hidden="true">·</span>
+          {tab('confident', 'misses', counts['confident'])}
+          <span class="fsep" aria-hidden="true">·</span>
+          {tab('disagreements', 'split', counts['disagreements'])}
         </div>
-        <div class="filter-status"><span class="filter-note" id="sort-note">All vault pairs, ordered by pair ID.</span></div>
+        <span class="filter-note" id="sort-note"></span>
       </div>
     </div>"""
 
@@ -665,440 +658,281 @@ def render_filters(data: dict) -> str:
 
 CSS = """
 :root{
-  color-scheme: light;
-  --paper:#F6F4EF;
-  --surface:#FFFFFF;
-  --recessed:#EFECE4;
-  --ink:#141413;
-  --ink-2:#5C5A54;
-  --hair:#DFDBD0;
-  --hair-soft:#ECE9E0;
-  --accent:#C81E1E;
-  --forest:#116342;
-  --forest-bg:#E9F5EE;
-  --rust:#B42318;
-  --rust-bg:#FEF2F2;
-  --ochre:#8A4B08;
-  --ochre-bg:#FDF6E9;
-  --serif:'Instrument Serif', Georgia, 'Times New Roman', serif;
-  --sans:'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --mono:'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  color-scheme:dark;
+  --canvas:#0A0A0A;
+  --surface:#111111;
+  --surface-2:#161616;
+  --line:#222222;
+  --line-2:#333333;
+  --ink:#EDEDED;
+  --ink-2:#A3A3A3;
+  --muted:#666666;
+  --green:#34D399;
+  --red:#F87171;
+  --amber:#FBBF24;
+  --mono:'Berkeley Mono','IBM Plex Mono',ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  --measure:1120px;
 }
 *,*::before,*::after{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{
-  margin:0;background:var(--paper);color:var(--ink);
-  font-family:var(--sans);font-size:14px;line-height:1.55;
+  margin:0;background:var(--canvas);color:var(--ink);
+  font-family:var(--mono);font-size:13px;line-height:1.5;
+  font-variant-numeric:tabular-nums;
   -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
 }
-::selection{background:var(--ink);color:var(--paper)}
+::selection{background:var(--ink);color:var(--canvas)}
 a{color:inherit;text-decoration:none}
 button{font:inherit;color:inherit}
 img{max-width:100%}
-.page{max-width:1180px;margin:0 auto;padding:0 28px}
-.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
-.dim{color:var(--ink-2)}
+.num{font-variant-numeric:tabular-nums}
+.dim{color:var(--muted)}
 
-/* Masthead */
-.masthead{border-bottom:1px solid var(--hair);background:var(--paper)}
-.masthead-inner{
-  max-width:1180px;margin:0 auto;padding:16px 28px;
-  display:flex;align-items:center;justify-content:space-between;gap:24px;
+/* Header */
+.top{border-bottom:1px solid var(--line)}
+.top-inner{
+  max-width:var(--measure);margin:0 auto;padding:15px 24px;
+  display:flex;align-items:center;justify-content:space-between;gap:20px;
 }
-.brand{
-  font-family:var(--mono);font-size:11px;font-weight:500;
-  letter-spacing:.14em;text-transform:uppercase;white-space:nowrap;color:var(--ink);
-}
-.brand .slash{color:var(--accent);margin:0 .18em}
-.masthead-links{display:flex;align-items:center;gap:22px;flex-wrap:wrap;justify-content:flex-end}
-.masthead-links a{
-  font-size:12.5px;color:var(--ink-2);padding-bottom:2px;
-  border-bottom:1px solid transparent;
-  transition:color .15s ease,border-color .15s ease;
-}
-.masthead-links a:hover{color:var(--ink);border-bottom-color:var(--ink)}
-.masthead-links a.nav-demo{color:var(--ink);border-bottom-color:var(--accent)}
-.masthead-links a.nav-demo:hover{color:var(--accent)}
+.brand{font-size:12px;font-weight:500;letter-spacing:.02em;color:var(--ink)}
+.links{display:flex;align-items:center;gap:12px;font-size:11.5px;color:var(--muted);flex-wrap:wrap}
+.links a{transition:color .12s ease}
+.links a:hover{color:var(--ink)}
+.links .fsep{color:var(--line-2)}
 
-/* Editorial hero */
-.hero{padding:64px 0 0}
-.eyebrow{
-  display:flex;align-items:center;gap:12px;
-  font-family:var(--mono);font-size:9.5px;letter-spacing:.16em;
-  text-transform:uppercase;color:var(--ink-2);
+/* Hero */
+main{display:block}
+.page{max-width:var(--measure);margin:0 auto;padding:0 24px}
+.hero{padding:52px 0 0}
+.hero h1{margin:0;font-size:26px;font-weight:500;letter-spacing:-.01em;color:var(--ink)}
+.hero-sub{margin:8px 0 0;font-size:12px;color:var(--ink-2)}
+.stats{
+  display:flex;flex-wrap:wrap;margin:22px 0 0;
+  border-top:1px solid var(--line);border-bottom:1px solid var(--line);
 }
-.eyebrow::before{content:"";width:26px;height:1px;background:var(--ink)}
-h1{
-  font-family:var(--serif);font-weight:400;
-  font-size:clamp(44px,6.4vw,72px);line-height:.98;letter-spacing:-.025em;
-  margin:20px 0 0;max-width:1000px;
+.stat{
+  padding:11px 22px;border-right:1px solid var(--line);
+  font-size:11.5px;color:var(--ink-2);white-space:nowrap;
 }
-h1 em{font-style:italic}
-.hero-sub{max-width:780px;margin:18px 0 0;color:var(--ink-2);font-size:15px;line-height:1.6}
-.hero-meta{
-  display:flex;flex-wrap:wrap;margin-top:24px;
-  font-family:var(--mono);font-size:9px;letter-spacing:.1em;
-  text-transform:uppercase;color:var(--ink-2);
-}
-.hero-meta span{padding:0 14px;border-left:1px solid var(--hair);line-height:1.4}
-.hero-meta span:first-child{padding-left:0;border-left:0}
-.kpis{
-  display:grid;grid-template-columns:repeat(4,1fr);
-  margin-top:40px;border-top:1px solid var(--ink);border-bottom:1px solid var(--hair);
-}
-.kpi{padding:20px 24px 22px 0;border-right:1px solid var(--hair)}
-.kpi:not(:first-child){padding-left:24px}
-.kpi:last-child{border-right:0;padding-right:0}
-.kpi-value{
-  font-family:var(--mono);font-size:23px;font-weight:500;line-height:1;
-  letter-spacing:-.03em;font-variant-numeric:tabular-nums;
-}
-.kpi-label{
-  margin-top:8px;font-family:var(--mono);font-size:9px;
-  letter-spacing:.12em;text-transform:uppercase;color:var(--ink-2);
-}
+.stat:first-child{padding-left:0}
+.stat:last-child{border-right:0}
+.stat b{font-weight:600;color:var(--ink)}
 
 /* Sections */
-.section-head{
-  display:flex;align-items:flex-start;justify-content:space-between;gap:32px;
-  margin:64px 0 18px;padding-top:14px;border-top:1px solid var(--ink);
+.block{margin-top:48px}
+.sec-head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:16px;
+  padding-top:12px;border-top:1px solid var(--line-2);margin-bottom:12px;
 }
-.section-label{
-  font-family:var(--mono);font-size:10px;letter-spacing:.09em;
-  text-transform:uppercase;color:var(--ink-2);
+.sec-head h2{
+  margin:0;font-size:12px;font-weight:500;letter-spacing:.06em;
+  text-transform:lowercase;color:var(--ink);
 }
-.section-head h2{
-  font-family:var(--serif);font-weight:400;letter-spacing:-.01em;
-  font-size:clamp(26px,3vw,34px);line-height:1.06;margin:7px 0 0;
-}
-.section-note{
-  margin:4px 0 0;max-width:42ch;text-align:right;
-  color:var(--ink-2);font-size:12.5px;line-height:1.55;
-}
+.sec-note{font-size:10.5px;color:var(--muted);text-align:right}
+.table-note{margin:9px 0 0;font-size:10.5px;color:var(--muted)}
 
 /* Tables */
-.table-panel{
-  border:1px solid var(--hair);border-radius:6px;background:var(--surface);
-  overflow:hidden;
-}
+.table-panel{background:var(--surface);border:1px solid var(--line);border-radius:3px;overflow:hidden}
 .table-scroll{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-size:12px}
 thead th{
-  font-family:var(--mono);font-size:8.5px;font-weight:500;letter-spacing:.1em;
-  text-transform:uppercase;color:var(--ink-2);text-align:right;
-  padding:12px 14px;border-bottom:1px solid var(--hair);
-  white-space:nowrap;background:var(--surface);
+  font-size:9.5px;font-weight:500;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--muted);text-align:right;padding:9px 12px;
+  border-bottom:1px solid var(--line);white-space:nowrap;background:var(--surface);
 }
 thead th:first-child{text-align:left}
 tbody td{
-  padding:11px 14px;border-bottom:1px solid var(--hair-soft);
+  padding:8px 12px;border-bottom:1px solid #1A1A1A;
   text-align:right;white-space:nowrap;vertical-align:middle;
 }
 tbody td:first-child{text-align:left}
 tbody tr:last-child td{border-bottom:0}
-tbody tr{transition:background .12s ease}
-tbody tr:hover{background:#FAF8F4}
-.leaderboard{table-layout:fixed;min-width:820px}
-.leaderboard th:first-child,.leaderboard td:first-child{
-  width:56px;padding-left:16px;text-align:left;
-}
+tbody tr{transition:background .1s ease}
+tbody tr:hover{background:var(--surface-2)}
+.leaderboard{table-layout:fixed;min-width:780px}
+.leaderboard th:first-child,.leaderboard td:first-child{width:46px;padding-left:14px}
 .leaderboard th:nth-child(2),.leaderboard td:nth-child(2){text-align:left}
-.leaderboard th:nth-child(3),.leaderboard td:nth-child(3){width:190px}
-.leaderboard th:nth-child(4),.leaderboard td:nth-child(4){width:92px}
+.leaderboard th:nth-child(3),.leaderboard td:nth-child(3){width:168px}
+.leaderboard th:nth-child(4),.leaderboard td:nth-child(4){width:74px}
 .leaderboard th:nth-child(5),.leaderboard td:nth-child(5),
-.leaderboard th:nth-child(6),.leaderboard td:nth-child(6){width:76px}
+.leaderboard th:nth-child(6),.leaderboard td:nth-child(6){width:62px}
 .leaderboard th:nth-child(7),.leaderboard td:nth-child(7),
-.leaderboard th:nth-child(8),.leaderboard td:nth-child(8){width:60px}
-.rank{font-family:var(--mono);font-size:10.5px;color:var(--ink-2)}
-.model-name{font-weight:600;font-size:12.5px;letter-spacing:-.005em}
-tbody tr.is-local td:first-child{box-shadow:inset 3px 0 0 var(--forest)}
+.leaderboard th:nth-child(8),.leaderboard td:nth-child(8){width:52px}
+.rank{font-size:10.5px;color:var(--muted)}
+.model-name{font-weight:500;font-size:12px;color:var(--ink)}
+tbody tr.is-local td:first-child{box-shadow:inset 2px 0 0 var(--green)}
 .tag{
-  display:inline-block;margin-left:6px;font-family:var(--mono);
-  font-size:7.5px;font-weight:500;letter-spacing:.1em;line-height:1.5;
-  border:1px solid currentColor;border-radius:3px;padding:1px 4px;
-  vertical-align:1px;text-transform:uppercase;
+  display:inline-block;margin-left:6px;font-size:9.5px;font-weight:400;
+  color:var(--muted);vertical-align:1px;
 }
-.tag-local{color:var(--forest)}
-.tag-free{color:var(--ochre)}
-.tag-frontier{color:var(--ink-2)}
-.acc{display:inline-flex;align-items:center;gap:10px;justify-content:flex-end}
-.acc-track{
-  width:76px;height:3px;background:var(--recessed);border-radius:1px;
-  overflow:hidden;flex:0 0 auto;
-}
-.acc-fill{display:block;height:100%;background:var(--ink);opacity:.42}
-.acc-fill.is-local{background:var(--forest);opacity:.9}
-.acc-val{
-  font-family:var(--mono);font-size:11.5px;font-variant-numeric:tabular-nums;
-  min-width:48px;text-align:right;
-}
-.table-note{
-  margin:11px 0 0;font-family:var(--mono);font-size:9.5px;
-  letter-spacing:.02em;color:var(--ink-2);
-}
+.tag-local{color:var(--green);opacity:.85}
+.tag-free{color:var(--ink-2)}
+.tag-frontier{color:var(--muted)}
+.tag-bad{color:var(--amber)}
+.tag-split{color:var(--muted)}
+.acc{display:inline-flex;align-items:center;gap:9px;justify-content:flex-end}
+.acc-track{width:72px;height:2px;background:#262626;overflow:hidden;flex:0 0 auto}
+.acc-fill{display:block;height:100%;background:var(--ink);opacity:.55}
+.acc-fill.is-local{background:var(--green);opacity:.95}
+.acc-val{font-size:11.5px;font-weight:500;min-width:46px;text-align:right;color:var(--ink)}
 
 /* Channel matrix */
 .matrix th.c-channel{
   position:sticky;left:0;z-index:2;text-align:left;
-  background:var(--surface);min-width:158px;
+  background:var(--surface);min-width:142px;
 }
-.matrix th.c-model{font-size:7.5px;letter-spacing:.04em;padding:10px 6px;text-align:center}
-.matrix th.c-model .tag{display:block;margin:3px 0 0;border:0;padding:0;font-size:7px;opacity:.85}
-.matrix td{padding:8px 6px;text-align:center}
+.matrix th.c-model{
+  font-size:9px;letter-spacing:.01em;padding:8px 5px;
+  text-align:center;text-transform:none;
+}
+.matrix td{padding:6px 5px;text-align:center}
 .matrix td.c-channel{
-  text-align:left;font-weight:600;font-size:11.5px;position:sticky;left:0;
-  background:var(--surface);border-right:1px solid var(--hair);
-  z-index:1;min-width:158px;
+  text-align:left;font-weight:500;font-size:11.5px;position:sticky;left:0;
+  background:var(--surface);border-right:1px solid var(--line);
+  z-index:1;min-width:142px;
 }
-.matrix tbody tr:hover td.c-channel{background:#FAF8F4}
-.cell-hi{background:var(--forest-bg)}
-.cell-mid{background:var(--recessed)}
-.cell-lo{background:var(--rust-bg)}
-.cell-acc{font-family:var(--mono);font-size:10px;font-variant-numeric:tabular-nums}
-.cell-n{font-family:var(--mono);font-size:8px;color:var(--ink-2);margin-left:3px}
-.legend{
-  display:flex;flex-wrap:wrap;gap:18px;margin-top:12px;
-  font-family:var(--mono);font-size:9px;letter-spacing:.08em;
-  text-transform:uppercase;color:var(--ink-2);
-}
-.legend span{display:inline-flex;align-items:center;gap:7px}
-.legend i{width:10px;height:10px;display:inline-block;border:1px solid var(--hair)}
-.legend .sw-hi{background:var(--forest-bg)}
-.legend .sw-mid{background:var(--recessed)}
-.legend .sw-lo{background:var(--rust-bg)}
-.legend .legend-note{color:var(--ink-2);opacity:.8}
+.matrix tbody tr:hover td.c-channel{background:var(--surface-2)}
+.cell-hi{background:rgba(52,211,153,.09)}
+.cell-mid{background:rgba(255,255,255,.035)}
+.cell-lo{background:rgba(248,113,113,.09)}
+.cell-acc{font-size:10.5px;color:var(--ink-2)}
+.cell-hi .cell-acc{color:#6EE7B7}
+.cell-lo .cell-acc{color:#FCA5A5}
+.cell-n{font-size:8.5px;color:var(--muted);margin-left:3px}
 
 /* Sticky filter bar */
 .filter-bar{
-  position:sticky;top:0;z-index:30;margin-top:64px;
-  background:rgba(246,244,239,.92);
-  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
-  border-top:1px solid var(--hair);border-bottom:1px solid var(--hair);
+  position:sticky;top:0;z-index:30;margin-top:44px;
+  background:rgba(10,10,10,.9);
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
 }
 .filter-inner{
-  max-width:1180px;margin:0 auto;padding:12px 28px;
-  display:flex;align-items:center;justify-content:space-between;
-  gap:16px 24px;flex-wrap:wrap;
+  max-width:var(--measure);margin:0 auto;padding:9px 24px;
+  display:flex;align-items:center;gap:8px 20px;flex-wrap:wrap;
 }
-.filter-tabs{
-  display:inline-flex;border:1px solid var(--ink);border-radius:4px;
-  overflow:hidden;background:var(--surface);
-}
+.filter-tabs{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .filter{
-  appearance:none;border:0;border-left:1px solid var(--hair);
-  background:transparent;padding:8px 14px;cursor:pointer;
-  font-family:var(--mono);font-size:9px;letter-spacing:.08em;
-  text-transform:uppercase;color:var(--ink-2);
-  transition:background .12s ease,color .12s ease;
+  appearance:none;border:0;background:transparent;padding:3px 0;cursor:pointer;
+  font-size:11.5px;color:var(--muted);transition:color .12s ease;
 }
-.filter:first-child{border-left:0}
-.filter:hover{background:#FAF8F4;color:var(--ink)}
-.filter.active{background:var(--ink);color:var(--paper)}
-.filter-count{margin-left:5px;font-size:8px;opacity:.55}
-.filter.active .filter-count{opacity:.7}
-.filter-note{
-  margin:0;font-family:var(--mono);font-size:9.5px;
-  letter-spacing:.02em;color:var(--ink-2);
-}
+.filter:hover{color:var(--ink-2)}
+.filter.active{color:var(--ink)}
+.filter-count{font-size:10px;color:var(--muted);margin-left:2px}
+.filter.active .filter-count{color:var(--ink-2)}
+.fsep{color:var(--line-2);font-size:11px}
+.filter-note{margin-left:auto;font-size:10.5px;color:var(--muted)}
 
 /* Gallery */
-.gallery{padding:34px 0 8px}
-.grid{display:block}
-.card{
-  background:var(--surface);border:1px solid var(--hair);border-radius:6px;
-  padding:22px 24px 24px;
-}
-.card + .card{margin-top:22px}
+.gallery{padding:26px 0 0}
+.grid{display:grid;gap:14px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:3px;padding:15px 16px 16px}
 .card-head{
-  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
-  padding-bottom:14px;border-bottom:1px solid var(--hair);
-  font-family:var(--mono);font-size:9px;letter-spacing:.1em;
-  text-transform:uppercase;color:var(--ink-2);
+  display:flex;align-items:center;gap:7px;flex-wrap:wrap;
+  padding-bottom:11px;margin-bottom:12px;border-bottom:1px solid var(--line);
+  font-size:11px;color:var(--muted);
 }
-.card-id{color:var(--ink);font-weight:500}
-.card-sep{color:var(--hair)}
-.card-channel{color:var(--ink)}
-.card-ratio{color:var(--ink-2)}
-.card-tags{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
-.card-tags .tag{
-  margin-left:0;font-size:7px;letter-spacing:.1em;padding:2px 5px;
-  border-color:var(--ochre);color:var(--ochre);background:var(--ochre-bg);
-}
-.card-tags .tag-muted{border-color:var(--hair);color:var(--ink-2);background:var(--recessed)}
-
-.matchup{display:grid;grid-template-columns:1fr 1fr;gap:26px;margin-top:16px}
+.card-id{color:var(--ink-2)}
+.card-sep{color:var(--line-2)}
+.card-channel{color:var(--ink-2)}
+.card-ratio{color:var(--muted)}
+.card-tags{margin-left:auto;display:flex;gap:8px}
+.matchup{display:grid;grid-template-columns:1fr 1fr;gap:16px}
 .side{min-width:0}
-.side-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px}
-.side-label{
-  font-family:var(--mono);font-size:9px;letter-spacing:.14em;
-  text-transform:uppercase;color:var(--ink-2);
-}
-.side.is-winner .side-label{color:var(--forest)}
 .thumb{
   position:relative;margin:0;aspect-ratio:16/9;overflow:hidden;
-  border:1px solid var(--hair);border-radius:4px;background:var(--recessed);
+  border:1px solid var(--line);border-radius:2px;background:#0D0D0D;
 }
-.side.is-winner .thumb{border-color:var(--forest);box-shadow:0 0 0 1px var(--forest)}
-.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.side.is-winner .thumb{border-color:var(--green)}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block;opacity:.94}
 .winner-flag{
   position:absolute;top:0;left:0;z-index:2;
-  background:var(--forest);color:#fff;font-family:var(--mono);
-  font-size:8px;letter-spacing:.14em;text-transform:uppercase;
-  padding:4px 7px;border-radius:0 0 4px 0;
+  background:var(--green);color:#0A0A0A;font-size:9px;font-weight:600;
+  letter-spacing:.04em;padding:2px 6px;border-radius:0 0 2px 0;
 }
-.side h3{
-  margin:10px 0 4px;font-size:14px;line-height:1.4;
-  font-weight:600;letter-spacing:-.005em;
+.side-title{
+  margin:6px 0 0;font-size:11.5px;color:var(--ink-2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
 }
-.side-views{
-  font-family:var(--mono);font-size:10px;color:var(--ink-2);
-  font-variant-numeric:tabular-nums;
-}
-.side-views strong{color:var(--ink);font-weight:500;font-size:11px}
-.side-views .exact{color:var(--ink-2);opacity:.75;margin-left:4px}
+.side-views{margin:2px 0 0;font-size:10px;color:var(--muted)}
 
-/* Model verdicts */
-.verdicts-head{
-  display:flex;align-items:baseline;justify-content:space-between;gap:12px;
-  margin:22px 0 0;padding-top:12px;border-top:1px solid var(--ink);
-}
-.verdicts-head h4{
-  margin:0;font-family:var(--mono);font-size:9px;font-weight:500;
-  letter-spacing:.14em;text-transform:uppercase;color:var(--ink-2);
-}
-.verdicts-head span{
-  font-family:var(--mono);font-size:8.5px;letter-spacing:.08em;
-  text-transform:uppercase;color:var(--ink-2);
-}
+/* Verdicts */
 .verdicts{
   display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
-  column-gap:30px;margin-top:0;
+  column-gap:22px;margin-top:14px;border-top:1px solid var(--line);padding-top:2px;
 }
-.verdict{border-top:1px solid var(--hair-soft);padding:9px 0 10px;min-width:0}
-.verdicts > .verdict:nth-child(-n+3){border-top:0}
-.verdict summary{
-  display:grid;grid-template-columns:minmax(0,1fr) auto 9px;
-  align-items:center;gap:2px 8px;cursor:pointer;list-style:none;
-}
+.verdict{border-top:1px solid #1A1A1A;padding:6px 0;min-width:0}
+.verdict:nth-child(-n+3){border-top:0}
+.verdict summary{list-style:none;cursor:pointer}
 .verdict summary::-webkit-details-marker{display:none}
 .verdict summary::marker{content:""}
+.v-row{display:grid;grid-template-columns:minmax(0,1fr) auto 8px;align-items:center;gap:8px}
 .v-name{
-  display:flex;align-items:center;min-width:0;
-  font-family:var(--mono);font-size:10px;font-weight:500;color:var(--ink);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font-size:10.5px;color:var(--ink-2);
 }
-.v-name .tag{flex:0 0 auto;margin-left:5px;font-size:7px;padding:0 3px}
-.v-pick{
-  font-family:var(--mono);font-size:10px;font-weight:500;
-  font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--ink-2);
-}
-.is-correct .v-pick{color:var(--forest)}
-.is-wrong .v-pick{color:var(--rust)}
-.is-invalid .v-pick,.is-missing .v-pick{color:var(--ochre)}
-.v-conf{opacity:.75}
-.v-plus{position:relative;width:9px;height:9px;justify-self:end}
-.v-plus::before,.v-plus::after{
-  content:"";position:absolute;background:var(--ink-2);
-  transition:transform .15s ease;
-}
-.v-plus::before{top:4px;left:0;width:9px;height:1px}
-.v-plus::after{top:0;left:4px;width:1px;height:9px}
+.v-name .tag{margin-left:5px;font-size:9px}
+.v-pick{font-size:10.5px;font-weight:500;white-space:nowrap;color:var(--muted)}
+.is-correct .v-pick{color:var(--green)}
+.is-wrong .v-pick{color:var(--red)}
+.is-invalid .v-pick,.is-missing .v-pick{color:var(--amber)}
+.v-plus{position:relative;width:8px;height:8px;justify-self:end}
+.v-plus::before,.v-plus::after{content:"";position:absolute;background:var(--line-2)}
+.v-plus::before{top:3.5px;left:0;width:8px;height:1px}
+.v-plus::after{top:0;left:3.5px;width:1px;height:8px}
 details[open] .v-plus::after{transform:scaleY(0)}
-.v-excerpt{
-  grid-column:1/-1;margin-top:2px;font-size:11px;line-height:1.45;
-  color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}
-details[open] .v-excerpt{display:none}
 .v-thought{
-  margin:7px 0 0;padding:0 0 0 10px;border-left:1px solid var(--hair);
-  font-size:11px;line-height:1.55;color:var(--ink-2);
+  margin:6px 0 0;padding-left:8px;border-left:1px solid var(--line);
+  font-size:10.5px;line-height:1.55;color:var(--ink-2);
   white-space:pre-wrap;overflow-wrap:break-word;
 }
-.v-meta{
-  margin-top:5px;font-family:var(--mono);font-size:8px;
-  letter-spacing:.05em;text-transform:uppercase;color:var(--ink-2);opacity:.8;
-}
-.v-sep{margin:0 4px}
-.swap-note{
-  display:block;margin-top:4px;font-family:var(--mono);
-  font-size:8.5px;color:var(--ink-2);opacity:.8;
-}
-.v-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
-.v-note{
-  margin:5px 0 0;font-size:11px;line-height:1.45;
-  color:var(--ochre);overflow-wrap:break-word;
-}
+.v-meta{margin-top:3px;font-size:9.5px;color:var(--muted)}
+.swap-note{display:block;margin-top:3px;font-size:9px;color:var(--muted)}
+.v-note{margin:4px 0 0;font-size:10px;line-height:1.45;color:var(--amber);overflow-wrap:break-word}
 
 /* Empty + footer */
 .empty{
-  max-width:1180px;margin:0 auto;padding:56px 28px 72px;
-  font-family:var(--serif);font-size:24px;font-style:italic;
-  color:var(--ink-2);text-align:center;
+  max-width:var(--measure);margin:0 auto;padding:44px 24px 56px;
+  font-size:12px;color:var(--muted);text-align:center;
 }
 .empty[hidden]{display:none}
-.site-footer{border-top:1px solid var(--ink);margin-top:56px;background:var(--paper)}
+.site-footer{border-top:1px solid var(--line);margin-top:48px}
 .footer-inner{
-  max-width:1180px;margin:0 auto;padding:22px 28px 0;
-  display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap;
+  max-width:var(--measure);margin:0 auto;padding:16px 24px 40px;
+  display:flex;justify-content:space-between;gap:12px 24px;flex-wrap:wrap;
+  font-size:10px;color:var(--muted);
 }
-.footer-brand{
-  font-family:var(--mono);font-size:9px;letter-spacing:.14em;
-  text-transform:uppercase;color:var(--ink);
-}
-.footer-brand .slash{color:var(--accent);margin:0 .18em}
-.footer-meta{
-  display:flex;flex-direction:column;gap:4px;text-align:right;
-  font-family:var(--mono);font-size:9px;letter-spacing:.03em;color:var(--ink-2);
-}
-.footer-meta a{border-bottom:1px solid var(--hair);padding-bottom:1px}
-.footer-meta a + a{margin-left:12px}
-.footer-meta a:hover{border-bottom-color:var(--ink);color:var(--ink)}
-.footer-note{
-  max-width:1180px;margin:0 auto;padding:14px 28px 40px;
-  font-size:10.5px;line-height:1.6;color:var(--ink-2);
-}
-
+.footer-inner a:hover{color:var(--ink)}
+.footer-links{display:flex;gap:14px;flex-wrap:wrap}
 button:focus-visible,summary:focus-visible,a:focus-visible{
-  outline:2px solid var(--accent);outline-offset:2px;
+  outline:1px solid var(--ink-2);outline-offset:3px;
 }
 
-@media (max-width:1040px){
+@media(max-width:980px){
   .verdicts{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .verdicts > .verdict:nth-child(-n+3){border-top:1px solid var(--hair-soft)}
-  .verdicts > .verdict:nth-child(-n+2){border-top:0}
+  .verdict:nth-child(-n+3){border-top:1px solid #1A1A1A}
+  .verdict:nth-child(-n+2){border-top:0}
 }
-@media (max-width:820px){
-  .hero{padding-top:48px}
-  .kpis{grid-template-columns:1fr 1fr}
-  .kpi{padding:16px 18px 18px 0}
-  .kpi:nth-child(2){border-right:0;padding-right:0}
-  .kpi:nth-child(3),.kpi:nth-child(4){border-top:1px solid var(--hair)}
-  .kpi:nth-child(3){padding-left:0}
-  .kpi:nth-child(4){padding-left:18px}
-  .section-head{flex-direction:column;align-items:flex-start;gap:6px}
-  .section-note{text-align:left}
-  .matchup{grid-template-columns:1fr;gap:22px}
-}
-@media (max-width:700px){
+@media(max-width:760px){
+  .top-inner{padding:13px 18px}
   .page{padding:0 18px}
-  .masthead-inner{padding:12px 18px;flex-wrap:wrap;gap:10px}
-  .masthead-links{width:100%;justify-content:flex-start;gap:16px}
-  .hero-meta{gap:6px 18px}
-  .hero-meta span{padding:0;border-left:0}
-  .kpi-value{font-size:20px}
-  .card{padding:18px 16px 20px}
+  .hero{padding-top:40px}
+  .stats{display:grid;grid-template-columns:1fr 1fr}
+  .stat{border-right:0;border-bottom:1px solid var(--line);padding:9px 0}
+  .stat:nth-child(odd){padding-right:12px}
+  .stat:nth-child(even){padding-left:12px;border-left:1px solid var(--line)}
+  .stat:nth-child(3),.stat:nth-child(4){border-bottom:0}
+  .sec-head{flex-direction:column;align-items:flex-start;gap:2px}
+  .sec-note{text-align:left}
+  .filter-inner{padding:8px 18px}
+  .filter-note{display:none}
+  .matchup{grid-template-columns:1fr;gap:14px}
   .verdicts{grid-template-columns:1fr}
-  .verdicts > .verdict:nth-child(-n+2){border-top:1px solid var(--hair-soft)}
-  .verdicts > .verdict:first-child{border-top:0}
-  .filter-inner{padding:10px 18px}
-  .filter-tabs{width:100%;overflow-x:auto}
-  .filter{flex:1 0 auto;padding:8px 10px;font-size:8px}
-  .footer-inner{padding:20px 18px 0}
-  .footer-meta{text-align:left}
-  .footer-note{padding:12px 18px 32px}
-  .empty{padding:40px 18px 56px}
+  .verdict:nth-child(-n+2){border-top:1px solid #1A1A1A}
+  .verdict:first-child{border-top:0}
+  .footer-inner{padding:14px 18px 32px}
 }
-@media (prefers-reduced-motion:reduce){
+@media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms !important;transition-duration:.001ms !important}
 }
 """
@@ -1111,10 +945,10 @@ const empty = document.getElementById('empty');
 const note = document.getElementById('sort-note');
 
 const NOTES = {
-  'all': 'All vault pairs, ordered by pair ID.',
-  'all-wrong': 'Every model answered and every model was wrong, sorted by the worst Brier error.',
-  'confident': 'At least one wrong pick, sorted by the highest Brier error (most confident miss first).',
-  'disagreements': 'Models split between A and B, most divided first, then by worst Brier error.'
+  'all': 'pair id',
+  'all-wrong': 'worst brier',
+  'confident': 'confident miss',
+  'disagreements': 'most split'
 };
 
 function num(card, key) {
@@ -1157,7 +991,7 @@ function apply(filter) {
     button.classList.toggle('active', active);
     button.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
-  note.textContent = NOTES[filter] + ' Showing ' + list.length + ' pair' + (list.length === 1 ? '.' : 's.');
+  note.textContent = NOTES[filter] + ' · ' + list.length + '/' + allCards.length;
 }
 
 buttons.forEach(button => {
@@ -1188,22 +1022,20 @@ def compute_kpis(data: dict) -> list[tuple[str, str]]:
         else "&mdash;"
     )
     return [
-        (direct_accuracy, "Direct 7B accuracy"),
+        (direct_accuracy, "direct-7b"),
         (
             f"{best_standalone['brier']:.4f}" if best_standalone else "&mdash;",
-            "Best standalone Brier",
+            "brier",
         ),
         (
             f"{best_ensemble['brier']:.4f}" if best_ensemble else "&mdash;",
-            "Ensemble Brier",
+            "blend",
         ),
-        ("$0", "Teacher cost"),
+        ("$0", "teacher"),
     ]
 
 
 def build_page(data: dict, public_thumbs: bool = False) -> str:
-    generated = __import__("time").strftime("%Y-%m-%d %H:%M UTC", __import__("time").gmtime())
-    year = __import__("time").strftime("%Y", __import__("time").gmtime())
     counts = data["counts"]
     model_count = len(data["models"])
     cards_html = "".join(
@@ -1218,9 +1050,8 @@ def build_page(data: dict, public_thumbs: bool = False) -> str:
     )
     summary_html = render_summary(data)
     filters_html = render_filters(data)
-    kpi_html = "".join(
-        f'<div class="kpi"><div class="kpi-value">{value}</div>'
-        f'<div class="kpi-label">{esc(label)}</div></div>'
+    stats_html = "".join(
+        f'<span class="stat"><b>{value}</b> {esc(label)}</span>'
         for value, label in compute_kpis(data)
     )
 
@@ -1231,49 +1062,45 @@ def build_page(data: dict, public_thumbs: bool = False) -> str:
     github_url = "https://github.com/Dachacho/yt-ab-model"
 
     if public_thumbs:
-        page_title = "YouTube A/B Packaging Benchmark — 50 Blind Pairs, 17 Models"
+        page_title = "yt-ab benchmark — 50 blind pairs · 17 models"
         description = (
-            "A curated review of 50 frozen blind YouTube thumbnail and title pairs, "
-            "scored by 17 models: frontier vision-language systems against a "
-            "teacher-free local 7B."
+            f"{counts['all']} blind YouTube packaging pairs scored by "
+            f"{model_count} models."
         )
         brand_href = "./index.html"
         nav_html = (
-            f'<a class="nav-demo" href="./demo.html">Live Browser Demo (203M) '
-            f'<span aria-hidden="true">&rarr;</span></a>'
-            f'<a href="{colab_url}" target="_blank" rel="noopener">Direct 7B (Colab)</a>'
-            f'<a href="{hf_url}" target="_blank" rel="noopener">HF Weights</a>'
-            f'<a href="{github_url}" target="_blank" rel="noopener">GitHub</a>'
+            f'<a href="./demo.html">demo (203m)</a><span class="fsep" aria-hidden="true">·</span>'
+            f'<a href="{colab_url}" target="_blank" rel="noopener">7b colab</a>'
+            f'<span class="fsep" aria-hidden="true">·</span>'
+            f'<a href="{hf_url}" target="_blank" rel="noopener">weights</a>'
+            f'<span class="fsep" aria-hidden="true">·</span>'
+            f'<a href="{github_url}" target="_blank" rel="noopener">github</a>'
         )
         footer_links = (
-            f'<a href="./demo.html">Live demo</a>'
-            f'<a href="{colab_url}" target="_blank" rel="noopener">Colab</a>'
-            f'<a href="{hf_url}" target="_blank" rel="noopener">Weights</a>'
-            f'<a href="{github_url}" target="_blank" rel="noopener">Source</a>'
+            f'<a href="./demo.html">demo</a>'
+            f'<a href="{colab_url}" target="_blank" rel="noopener">colab</a>'
+            f'<a href="{hf_url}" target="_blank" rel="noopener">weights</a>'
+            f'<a href="{github_url}" target="_blank" rel="noopener">github</a>'
         )
     else:
-        page_title = "Blind A/B Benchmark Review"
+        page_title = "yt-ab benchmark"
         description = (
-            f"Local review of {counts['all']} frozen blind A/B pairs and "
+            f"Local review of {counts['all']} blind A/B pairs and "
             f"{model_count} models."
         )
         brand_href = "#"
         nav_html = (
-            f'<a class="nav-demo" href="{colab_url}" target="_blank" rel="noopener">'
-            f'Run Direct 7B (Colab) <span aria-hidden="true">&rarr;</span></a>'
-            f'<a href="{hf_url}" target="_blank" rel="noopener">HF Weights</a>'
-            f'<a href="{github_url}" target="_blank" rel="noopener">GitHub</a>'
+            f'<a href="{colab_url}" target="_blank" rel="noopener">7b colab</a>'
+            f'<span class="fsep" aria-hidden="true">·</span>'
+            f'<a href="{hf_url}" target="_blank" rel="noopener">weights</a>'
+            f'<span class="fsep" aria-hidden="true">·</span>'
+            f'<a href="{github_url}" target="_blank" rel="noopener">github</a>'
         )
         footer_links = (
-            f'<a href="{colab_url}" target="_blank" rel="noopener">Colab</a>'
-            f'<a href="{hf_url}" target="_blank" rel="noopener">Weights</a>'
-            f'<a href="{github_url}" target="_blank" rel="noopener">Source</a>'
+            f'<a href="{colab_url}" target="_blank" rel="noopener">colab</a>'
+            f'<a href="{hf_url}" target="_blank" rel="noopener">weights</a>'
+            f'<a href="{github_url}" target="_blank" rel="noopener">github</a>'
         )
-
-    hero_sub = (
-        f"{counts['all']} frozen blind pairs · {model_count} models · "
-        "frontier VLMs vs. teacher-free local 7B"
-    )
 
     return (
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
@@ -1281,51 +1108,39 @@ def build_page(data: dict, public_thumbs: bool = False) -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{esc(page_title)}</title>\n"
         f'<meta name="description" content="{esc(description)}">\n'
-        '<meta name="color-scheme" content="light">\n'
+        '<meta name="color-scheme" content="dark">\n'
+        '<meta name="theme-color" content="#0A0A0A">\n'
         '<link rel="preconnect" href="https://fonts.googleapis.com">\n'
         '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
-        '<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=JetBrains+Mono:wght@400;500;600&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700;800&amp;display=swap" rel="stylesheet">\n'
+        '<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet">\n'
         f"<style>{CSS}</style>\n"
         "</head>\n<body>\n"
-        '<nav class="masthead" aria-label="Primary">\n'
-        '  <div class="masthead-inner">\n'
-        f'    <a class="brand" href="{brand_href}">YT <span class="slash">/</span> AB LAB</a>\n'
-        f'    <div class="masthead-links">{nav_html}</div>\n'
+        '<header class="top">\n'
+        '  <div class="top-inner">\n'
+        f'    <a class="brand" href="{brand_href}">yt-ab</a>\n'
+        f'    <nav class="links" aria-label="Primary">{nav_html}</nav>\n'
         "  </div>\n"
-        "</nav>\n"
+        "</header>\n"
         "<main>\n"
         '  <div class="page">\n'
         '    <section class="hero" aria-labelledby="page-title">\n'
-        '      <div class="eyebrow">Blind A/B study · frozen vault</div>\n'
-        '      <h1 id="page-title">YouTube A/B Packaging <em>Benchmark</em></h1>\n'
-        f'      <p class="hero-sub">{esc(hero_sub)}</p>\n'
-        '      <div class="hero-meta">\n'
-        f"        <span>Archive {year}</span>\n"
-        f"        <span>{counts['all'] * 2} thumbnails</span>\n"
-        f"        <span>{counts['predictions']} predictions</span>\n"
-        f"        <span>{counts['errors']} missing</span>\n"
-        "      </div>\n"
-        f'      <div class="kpis">{kpi_html}</div>\n'
+        '      <h1 id="page-title">yt-ab benchmark</h1>\n'
+        f'      <p class="hero-sub">{counts["all"]} blind pairs · {model_count} models</p>\n'
+        f'      <div class="stats">{stats_html}</div>\n'
         "    </section>\n"
         f"{summary_html}\n"
         "  </div>\n"
         f"{filters_html}\n"
         '  <div class="page gallery">\n'
         f'    <div id="grid" class="grid">{cards_html}</div>\n'
-        '    <div id="empty" class="empty" hidden>No pairs match this filter.</div>\n'
+        '    <div id="empty" class="empty" hidden>no pairs match this filter.</div>\n'
         "  </div>\n"
         "</main>\n"
         '<footer class="site-footer">\n'
         '  <div class="footer-inner">\n'
-        '    <div class="footer-brand">YT <span class="slash">/</span> AB LAB · Blind packaging benchmark</div>\n'
-        '    <div class="footer-meta">\n'
-        f"      <span>Generated {esc(generated)}</span>\n"
-        f"      <span>{footer_links}</span>\n"
-        "    </div>\n"
+        f'    <span>yt-ab · {counts["all"]} blind pairs · thumbnails &copy; creators</span>\n'
+        f'    <span class="footer-links">{footer_links}</span>\n'
         "  </div>\n"
-        '  <p class="footer-note">Frozen vault, blind labels, no leakage. Thumbnails are served '
-        "from YouTube's public CDN and remain the property of their original creators; "
-        "they appear here only for research review.</p>\n"
         "</footer>\n"
         f"<script>{JS}</script>\n"
         "</body>\n</html>\n"
