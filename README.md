@@ -1,8 +1,8 @@
 # YouTube A/B Packaging Dataset + RL Pipeline
 
 End-to-end pipeline for building a YouTube thumbnail/title A/B dataset,
-benchmarking frontier vision models blind, and post-training Qwen2.5-VL-3B for
-packaging prediction.
+benchmarking frontier vision models blind, and post-training Qwen2.5-VL (3B and
+7B) for packaging prediction.
 
 ## Pipeline at a glance
 
@@ -23,7 +23,8 @@ packaging prediction.
 | GRPO on free T4 | **Not viable** (16 GB VRAM / runtime limits); 3B reference run kept (A-collapse) |
 | DPO on 3B | Complete; 46.0% accuracy, but A-collapse on the raw base |
 | Distilled SFT on 3B | Complete; 60.0% accuracy with balanced A/B picks |
-| Distilled SFT on 7B | Ready to run; notebook defaults to `MODEL_SIZE = "7b"` with matched raw + swap evals |
+| Distilled SFT on 7B | Complete; **76.0%** single-pass (0.1817 Brier) and **78.0%** swap-logit (0.1960 Brier) on the frozen 50-pair vault — beats **Qwen3.8 Flash** (71.4% / 0.1979) and ties **SubQ Savant 1.4 Free** (76.0%); +18.0% over raw 7B single-pass, +30.0% over unbiased raw 7B swap-logit |
+| Stage 2 On-Policy DPO (7B) | Ready (`notebooks/train_dpo_onpolicy.ipynb`); mines real SFT 7B mistakes to push toward Haiku 5.5 (80%) / GPT-6 Luna (82%) |
 
 ### GRPO free-tier note
 
@@ -36,10 +37,10 @@ L4/A100 users and for reference, but free-tier users should use
 
 Current snapshot:
 
-- `data/train.jsonl` — **137** preference pairs (scalable to ~600–1,000+)
-- `data/train_distilled.jsonl` — **137** GPT-6 Luna distilled SFT targets
+- `data/train.jsonl` — **610** preference pairs (scalable to ~600–1,000+)
+- `data/train_distilled.jsonl` — **610** GPT-6 Luna distilled SFT targets
 - `data/vault.jsonl` — **50** held-out pairs (frozen across re-scrapes)
-- `data/thumbs/` — **375** normalised YouTube `hqdefault` JPEGs (480×360
+- `data/thumbs/` — **1,370** normalised YouTube `hqdefault` JPEGs (480×360
   canvas, black letterbox bars cropped)
 - `yt_data.zip` — portable Colab archive (gitignored) containing train, vault,
   distilled targets, and thumbs
@@ -151,16 +152,21 @@ rows from each file's `metrics` block:
 | `grpo_3b` | `results/trained_3b_preds.json` | 52.0% | 0.3596 | 1 | **A-collapse** — 0/22 B recall (2 generations) |
 | `dpo_3b` | `results/dpo_3b_preds.json` | 46.0% | 0.2667 | 5 | **A-collapse** — 0/22 B recall; DPO ran on the raw base with frozen vision |
 | `sft_3b` | `results/sft_3b_preds.json` | 60.0% | 0.3037 | 0 | Balanced 28 A / 22 B picks; Brier is overconfident |
-| `raw_7b` | `results/raw_7b_preds.json` | TBD | TBD | TBD | Pending fresh 7B raw baseline (model-matched) |
-| `sft_7b` | `results/sft_7b_preds.json` | TBD | TBD | TBD | Pending 7B SFT |
-| `raw_7b_swap` | `results/raw_7b_swap_preds.json` | TBD | TBD | TBD | Pending double-pass flipped logit eval |
-| `sft_7b_swap` | `results/sft_7b_swap_preds.json` | TBD | TBD | TBD | Pending double-pass flipped logit eval |
+| `raw_7b` | `results/raw_7b_preds.json` | 58.0% | 0.3099 | 0 | Heavy **A-bias** — 45 A / 5 B picks (13.6% B recall) |
+| `raw_7b_swap` | `results/raw_7b_swap_preds.json` | 48.0% | 0.3105 | 0 | Position-debiased baseline — 28 A / 22 B picks |
+| `sft_7b` | `results/sft_7b_preds.json` | 76.0% | 0.1817 | 0 | Beats Qwen3.8 Flash on accuracy **and** Brier; ties SubQ Savant 1.4 Free (76.0%) |
+| `sft_7b_swap` | `results/sft_7b_swap_preds.json` | 78.0% | 0.1960 | 0 | **Best local run** (39/50); beats Qwen3.8 Flash & SubQ Savant 1.4 Free; 81.4% on the 43/50 swap-consistent pairs |
 
 The 3B numbers show the core failure mode: GRPO and DPO both collapse to nearly
 always picking A (0/22 B recall), while SFT fixes the balance (28 A / 22 B) but
-is still overconfident (Brier 0.3037 at 60.0% accuracy). The 7B rows are
-placeholders for the v2 runs; drop the files in and fill them from each JSON's
-`metrics` block.
+stays overconfident (Brier 0.3037 at 60.0%). Moving to 7B with distilled
+teacher targets closes most of the gap. The raw 7B model is heavily A-biased
+(45 A / 5 B; 13.6% B recall, 58.0%), and its position-debiased swap baseline
+dips to 48.0% — the honest starting point. Distilled SFT then reaches 76.0%
+single-pass (0.1817 Brier) and 78.0% swap-logit (0.1960 Brier), the best local
+run: ahead of Qwen3.8 Flash (71.4% / 0.1979) and SubQ Savant 1.4 Free (76.0% /
+0.1495) on accuracy, though the frontier leaders Haiku 5.5 (80%) and GPT-6 Luna
+(82%) remain the target for Stage 2 on-policy DPO.
 
 `results/README.md` lists the exact Drive paths and file names.
 
@@ -176,7 +182,8 @@ placeholders for the v2 runs; drop the files in and fill them from each JSON's
 ├── notebooks/
 │   ├── train_grpo.ipynb       # Phase 3a: GRPO (reference; not free-tier viable)
 │   ├── train_dpo.ipynb        # Phase 3b: DPO (T4-safe)
-│   └── train_sft.ipynb        # Phase 3c: distilled SFT (T4-safe)
+│   ├── train_sft.ipynb        # Phase 3c: distilled SFT (T4-safe)
+│   └── train_dpo_onpolicy.ipynb  # Stage 2: on-policy DPO (mines SFT 7B mistakes)
 ├── results/                   # drop-in folder for Drive *_preds.json
 ├── data/                      # gitignored: jsonl, thumbs, generated HTML/JSON
 └── yt_data.zip                # gitignored: Colab upload archive
