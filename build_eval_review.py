@@ -637,6 +637,23 @@ h1 { margin: 0 0 6px; font-size: 26px; }
 .sub { color: var(--muted); font-size: 13px; }
 .sub a { color: #93c5fd; text-decoration: none; border-bottom: 1px solid rgba(147, 197, 253, .35); }
 .sub a:hover { color: #bfdbfe; border-bottom-color: #bfdbfe; }
+.header-cta { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 14px; }
+.header-cta a {
+  display: inline-flex; align-items: center; gap: 6px;
+  border-radius: 9px; padding: 8px 13px; font-size: 12.5px; font-weight: 700;
+  text-decoration: none; border: 1px solid var(--line);
+}
+.header-cta a.demo {
+  color: #04140c; border-color: transparent;
+  background: linear-gradient(135deg, #10b981, #34d399 60%, #3b82f6 150%);
+  box-shadow: 0 8px 24px rgba(16, 185, 129, .18);
+}
+.header-cta a.demo:hover { filter: brightness(1.08); }
+.header-cta a.colab {
+  color: #d7e6ff; border-color: rgba(96, 165, 250, .35);
+  background: rgba(59, 130, 246, .10);
+}
+.header-cta a.colab:hover { background: rgba(59, 130, 246, .2); border-color: rgba(96, 165, 250, .6); }
 .stat-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
 .stat {
   background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
@@ -839,12 +856,22 @@ def build_page(data: dict, public_thumbs: bool = False) -> str:
     summary_html = render_summary(data)
     filters_html = render_filters(data)
 
+    header_cta = ""
     if public_thumbs:
         title = "YouTube A/B Packaging Benchmark — Local 7B vs Frontier VLMs"
         subtitle = (
             f'Generated {esc(generated)} &middot; '
             f'{len(data["pairs"])} vault pairs &middot; {len(data["models"])} models &middot; '
             '<a href="https://github.com/Dachacho/yt-ab-model">github.com/Dachacho/yt-ab-model</a>'
+        )
+        header_cta = (
+            '<div class="header-cta">\n'
+            '  <a class="demo" href="./demo.html">'
+            "Try Live Browser Demo (SigLIP 203M &middot; 70%) &rarr;</a>\n"
+            '  <a class="colab" '
+            'href="https://colab.research.google.com/github/Dachacho/yt-ab-model/blob/main/notebooks/demo.ipynb">'
+            "Full 82% Direct 7B (Colab) &rarr;</a>\n"
+            "</div>\n"
         )
     else:
         title = "Blind A/B Benchmark Review"
@@ -863,6 +890,7 @@ def build_page(data: dict, public_thumbs: bool = False) -> str:
         '<header class="page-head">\n'
         f"  <h1>{esc(title)}</h1>\n"
         f'  <div class="sub">{subtitle}</div>\n'
+        f"{header_cta}"
         "</header>\n"
         f"{summary_html}\n"
         f"{filters_html}\n"
