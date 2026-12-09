@@ -1,12 +1,13 @@
 # YouTube A/B Packaging Dataset + RL Pipeline
 
+[![Interactive Benchmark](https://img.shields.io/badge/Live%20Benchmark-17%20Models%20%28GitHub%20Pages%29-10B981?style=flat-square)](https://dachacho.github.io/yt-ab-model/)
 [![Open Demo in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Dachacho/yt-ab-model/blob/main/notebooks/demo.ipynb)
 
 End-to-end pipeline for building a YouTube thumbnail/title A/B dataset,
 benchmarking frontier vision models blind, and post-training Qwen2.5-VL (3B and
 7B) for packaging prediction.
 
-- **Interactive 17-model benchmark viewer (50 frozen blind pairs):** enable GitHub Pages (`Settings → Pages → main /docs`) → `https://dachacho.github.io/yt-ab-model/` (`docs/index.html`)
+- **Interactive 17-model benchmark explorer (live):** [dachacho.github.io/yt-ab-model](https://dachacho.github.io/yt-ab-model/) — browse all 50 blind test pairs across frontier & local models (`docs/index.html`)
 - **Free 24/7 Gradio demo (HF Spaces CPU):** `app.py` + `models/siglip_head.npz` (6.5 KB head on frozen 203M SigLIP; 70% / 0.1663 Brier, `<1s` on CPU)
 - **Full 82% Direct 7B Gradio demo:** open `notebooks/demo.ipynb` on a free Colab/Kaggle T4 GPU (or set `DEMO_BACKEND=direct7b` in `app.py` with your HF adapter uploaded via `upload_hf.py`)
 
