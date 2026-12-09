@@ -1,8 +1,14 @@
 # YouTube A/B Packaging Dataset + RL Pipeline
 
+[![Open Demo in Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Dachacho/yt-ab-model/blob/main/notebooks/demo.ipynb)
+
 End-to-end pipeline for building a YouTube thumbnail/title A/B dataset,
 benchmarking frontier vision models blind, and post-training Qwen2.5-VL (3B and
 7B) for packaging prediction.
+
+- **Interactive 17-model benchmark viewer (50 frozen blind pairs):** enable GitHub Pages (`Settings → Pages → main /docs`) → `https://dachacho.github.io/yt-ab-model/` (`docs/index.html`)
+- **Free 24/7 Gradio demo (HF Spaces CPU):** `app.py` + `models/siglip_head.npz` (6.5 KB head on frozen 203M SigLIP; 70% / 0.1663 Brier, `<1s` on CPU)
+- **Full 82% Direct 7B Gradio demo:** open `notebooks/demo.ipynb` on a free Colab/Kaggle T4 GPU (or set `DEMO_BACKEND=direct7b` in `app.py` with your HF adapter uploaded via `upload_hf.py`)
 
 ## Pipeline at a glance
 
@@ -195,13 +201,19 @@ Progression highlights:
 ├── eval_blind.py              # Phase 2: blind frontier benchmark
 ├── build_eval_review.py       # Phase 2: 17-model interactive review HTML
 ├── distill_train.py           # Phase 3c: GPT-6 Luna teacher distillation + re-zip
-├── train_fast_scorer.py       # Phase 4: M1/CPU frozen SigLIP antisymmetric scorer + ensemble
+├── train_fast_scorer.py       # Phase 4: M1/CPU frozen SigLIP antisymmetric scorer + head export
+├── app.py                     # Gradio UI (free HF Spaces CPU SigLIP or GPU Direct 7B)
+├── requirements_space.txt     # Minimal HF Spaces CPU dependencies for app.py
+├── upload_hf.py               # 1-command Hugging Face Hub LoRA + Model Card uploader
+├── docs/index.html            # Static GitHub Pages 17-model interactive benchmark viewer
+├── models/siglip_head.npz     # 6.5 KB trained antisymmetric SigLIP linear scorer
 ├── notebooks/
 │   ├── train_grpo.ipynb       # Phase 3a: GRPO (reference; not free-tier viable)
 │   ├── train_dpo.ipynb        # Phase 3b: DPO (T4-safe)
 │   ├── train_sft.ipynb        # Phase 3c: distilled SFT (7B/3B, swap aug + logit eval)
 │   ├── train_dpo_onpolicy.ipynb  # Stage 2: Kaggle on-policy hard-negative DPO
-│   └── train_direct_7b.ipynb  # Phase 4: Kaggle teacher-free Direct 7B scorer (82% / 0.1415 Brier)
+│   ├── train_direct_7b.ipynb  # Phase 4: Kaggle teacher-free Direct 7B scorer (82% / 0.1415 Brier)
+│   └── demo.ipynb             # 1-click Colab/Kaggle Gradio demo for the 82% Direct 7B model
 ├── results/                   # tracked *_preds.json for all local runs
 ├── data/                      # gitignored: jsonl, thumbs, caches, generated HTML/JSON
 └── yt_data*.zip               # gitignored: Colab/Kaggle upload archives
