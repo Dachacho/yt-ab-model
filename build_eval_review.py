@@ -2,14 +2,17 @@
 """Build a browsable review of the blind A/B benchmark.
 
 Reads:
-    ./data/eval_results.json
+    ./data/eval_results.json      (frontier models)
     ./data/vault.jsonl
+    ./results/*_preds.json        (local trained/raw models, unless --frontier-only)
 
 Writes:
     ./data/eval_review.html
 
 Usage:
     .venv/bin/python build_eval_review.py
+    .venv/bin/python build_eval_review.py --results-dir results
+    .venv/bin/python build_eval_review.py --frontier-only
 
 The page has a sticky filter bar (All Pairs / All Models Wrong / Most
 Confident Misses / Disagreements), a leaderboard, a per-channel accuracy
@@ -19,9 +22,12 @@ the winner badge, and every model's pick, confidence, and reasoning.
 
 from __future__ import annotations
 
+import argparse
+import glob
 import html
 import json
 import os
+import re
 import sys
 from collections import defaultdict
 
@@ -70,17 +76,120 @@ def esc(value) -> str:
     return html.escape(str(value), quote=True)
 
 
+def load_local_models(results_dir: str) -> list[dict]:
+    """Load every local `*_preds.json` file from results_dir."""
+    if not os.path.isdir(results_dir):
+        print(
+            f"Note: results directory {results_dir!r} not found; "
+            "building a frontier-only review.",
+            file=sys.stderr,
+        )
+        return []
+
+    models = []
+    for path in sorted(glob.glob(os.path.join(results_dir, "*_preds.json"))):
+        payload = load_json(path)
+        label = payload.get("label") or os.path.basename(path)[: -len("_preds.json")]
+        metrics = payload.get("metrics") or {}
+        predictions = []
+        for raw in payload.get("predictions") or []:
+            item = dict(raw)
+            item.setdefault("endpoint", payload.get("model", ""))
+            predictions.append(item)
+        models.append(
+            {
+                "alias": label,
+                "model_id": payload.get("model", ""),
+                "metrics": metrics,
+                "errors": metrics.get("invalid", 0) or 0,
+                "predictions": predictions,
+            }
+        )
+    return models
+
+
+def extract_thought(record: dict) -> str:
+    """Return the model's reasoning, parsing `raw_text` when needed.
+
+    Swap runs omit the top-level `thought` field and only store the raw
+    model output, so fall back to the JSON payload's `thought` value.
+    """
+    thought = record.get("thought")
+    if thought:
+        return str(thought)
+
+    raw_text = record.get("raw_text")
+    if raw_text:
+        try:
+            parsed = json.loads(raw_text)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            parsed_thought = parsed.get("thought")
+            if parsed_thought:
+                return str(parsed_thought)
+
+        # Malformed payload (e.g. unescaped quotes inside the thought):
+        # pull the thought field out with a tolerant regex instead of
+        # dumping raw JSON into the reasoning note.
+        match = re.search(
+            r'"thought"\s*:\s*"(.*?)"\s*,\s*"pick"', raw_text, re.S
+        )
+        if match:
+            return (
+                match.group(1)
+                .replace('\\"', '"')
+                .replace("\\n", "\n")
+                .replace("\\t", "\t")
+            )
+        return str(raw_text)
+    return ""
+
+
+def format_swap_note(record: dict) -> str:
+    """Compact rendering of probability diagnostics for swap runs."""
+    parts = []
+    for key in ("p_a_forward", "p_a_swapped"):
+        value = record.get(key)
+        if isinstance(value, (int, float)):
+            parts.append(f"{key}={value:.6g}")
+    return " · ".join(parts)
+
+
+def badge_html(is_free: bool, is_local: bool) -> str:
+    if is_free:
+        return ' <span class="free-badge">FREE</span>'
+    if is_local:
+        return ' <span class="local-badge">LOCAL</span>'
+    return ""
+
+
 # --- Data assembly ---------------------------------------------------------
 
 
-def assemble(results: dict, vault: list[dict]) -> dict:
+def assemble(
+    results: dict,
+    vault: list[dict],
+    local_models: list[dict] | None = None,
+) -> dict:
+    local_models = local_models or []
     models = results.get("models") or []
-    model_aliases = [model["alias"] for model in models]
+    frontier_aliases = [model["alias"] for model in models]
     free_aliases = {model["alias"] for model in models if model.get("free")}
+    local_aliases = {model["alias"] for model in local_models}
+    model_aliases = frontier_aliases + [model["alias"] for model in local_models]
 
+    # Index every raw prediction by (pair_id, alias), frontier + local.
     predictions: dict[str, dict[str, dict]] = defaultdict(dict)
+    records_by_alias: dict[str, list[dict]] = defaultdict(list)
     for prediction in results.get("predictions") or []:
         predictions[prediction["pair_id"]][prediction["alias"]] = prediction
+        records_by_alias[prediction["alias"]].append(prediction)
+    for model in local_models:
+        alias = model["alias"]
+        records_by_alias[alias] = model["predictions"]
+        for prediction in model["predictions"]:
+            predictions[prediction["pair_id"]][alias] = prediction
 
     errors = {
         (error.get("pair_id"), error.get("alias")): error.get("error", "")
@@ -101,23 +210,31 @@ def assemble(results: dict, vault: list[dict]) -> dict:
                     "error": errors.get((pair_id, alias), "no prediction"),
                 }
                 continue
-            correct = prediction["pick"] == winner
-            brier_error = (
-                prediction["confidence"] - (1.0 if correct else 0.0)
-            ) ** 2
+
+            pick = prediction.get("pick")
+            invalid = bool(prediction.get("invalid")) or pick not in ("A", "B")
+            confidence = prediction.get("confidence")
+            if confidence is None:
+                confidence = 0.5
+            correct = (not invalid) and pick == winner
+            brier_error = prediction.get("brier")
+            if brier_error is None:
+                brier_error = (confidence - (1.0 if correct else 0.0)) ** 2
             pair_predictions[alias] = {
                 "missing": False,
-                "pick": prediction["pick"],
-                "confidence": prediction["confidence"],
-                "thought": prediction.get("thought", ""),
+                "pick": pick,
+                "confidence": confidence,
+                "thought": extract_thought(prediction),
+                "swap_note": format_swap_note(prediction),
                 "endpoint": prediction.get("endpoint", ""),
                 "correct": correct,
+                "invalid": invalid,
                 "brier_error": brier_error,
             }
 
         answered = [p for p in pair_predictions.values() if not p["missing"]]
         wrong = [p for p in answered if not p["correct"]]
-        picks = {p["pick"] for p in answered}
+        picks = {p["pick"] for p in answered if p.get("pick") in ("A", "B")}
         miss_errors = [p["brier_error"] for p in wrong]
 
         pairs.append(
@@ -145,28 +262,48 @@ def assemble(results: dict, vault: list[dict]) -> dict:
 
     pairs.sort(key=lambda item: item["pair_id"])
 
-    # Leaderboard + pick balance.
+    # Leaderboard + pick balance, frontier and local side by side.
+    model_specs = [
+        {
+            "alias": model["alias"],
+            "free": bool(model.get("free")),
+            "local": False,
+            "metrics": model.get("metrics") or {},
+            "errors": model.get("errors", 0),
+        }
+        for model in models
+    ]
+    for model in local_models:
+        model_specs.append(
+            {
+                "alias": model["alias"],
+                "free": False,
+                "local": True,
+                "metrics": model.get("metrics") or {},
+                "errors": model.get("errors", 0),
+            }
+        )
+
     leaderboard = []
-    for model in models:
-        alias = model["alias"]
-        rows = [
-            prediction
-            for prediction in results.get("predictions") or []
-            if prediction["alias"] == alias
-        ]
-        n = len(rows)
-        pick_a = sum(1 for row in rows if row["pick"] == "A")
-        metrics = model.get("metrics") or {}
+    for spec in model_specs:
+        alias = spec["alias"]
+        rows = records_by_alias.get(alias, [])
+        metrics = spec["metrics"]
+        n = metrics.get("n")
+        if n is None:
+            n = len(rows)
+        pick_a = sum(1 for row in rows if row.get("pick") == "A")
         leaderboard.append(
             {
                 "alias": alias,
-                "free": alias in free_aliases,
+                "free": spec["free"],
+                "local": spec["local"],
                 "accuracy": metrics.get("accuracy"),
                 "brier": metrics.get("brier"),
                 "n": n,
                 "pct_a": (pick_a / n) if n else None,
                 "pct_b": ((n - pick_a) / n) if n else None,
-                "errors": model.get("errors", 0),
+                "errors": spec["errors"],
             }
         )
     leaderboard.sort(
@@ -212,6 +349,7 @@ def assemble(results: dict, vault: list[dict]) -> dict:
     return {
         "models": model_aliases,
         "free_aliases": free_aliases,
+        "local_aliases": local_aliases,
         "pairs": pairs,
         "leaderboard": leaderboard,
         "channel_rows": channel_rows,
@@ -237,9 +375,13 @@ def render_side(label: str, title: str, thumb: str, views: int, winner: bool) ->
         </div>"""
 
 
-def render_model(alias: str, prediction: dict, is_free: bool) -> str:
-    free_badge = '<span class="free-badge">FREE</span>' if is_free else ""
-    alias_html = f'<span class="alias">{esc(alias)}</span>{free_badge}'
+def render_model(
+    alias: str, prediction: dict, is_free: bool, is_local: bool
+) -> str:
+    alias_html = (
+        f'<span class="alias">{esc(alias)}</span>'
+        f"{badge_html(is_free, is_local)}"
+    )
 
     if prediction.get("missing"):
         reason = esc(prediction.get("error", "")[:240])
@@ -249,18 +391,27 @@ def render_model(alias: str, prediction: dict, is_free: bool) -> str:
             <div class="thought">{reason}</div>
           </div>"""
 
+    invalid = prediction.get("invalid") or prediction.get("pick") not in ("A", "B")
     correct = prediction["correct"]
-    state = "correct" if correct else "wrong"
-    pick = esc(prediction["pick"])
+    if invalid:
+        state = "invalid"
+        pick_html = '<span class="pick pick-invalid">INVALID</span>'
+        verdict = "invalid"
+    else:
+        state = "correct" if correct else "wrong"
+        pick = esc(prediction["pick"])
+        pick_html = f'<span class="pick pick-{pick}">{pick}</span>'
+        verdict = "correct" if correct else "wrong"
     confidence = prediction["confidence"] * 100
-    verdict = "correct" if correct else "wrong"
     thought = esc(prediction["thought"])
+    if prediction.get("swap_note"):
+        thought += f'\n<span class="swap-note">{esc(prediction["swap_note"])}</span>'
     endpoint = esc(prediction.get("endpoint", ""))
     return f"""
           <div class="model {state}">
             <div class="model-head">
               {alias_html}
-              <span class="pick pick-{pick}">{pick}</span>
+              {pick_html}
               <span class="conf">{confidence:.0f}%</span>
               <span class="verdict">{verdict}</span>
             </div>
@@ -269,7 +420,12 @@ def render_model(alias: str, prediction: dict, is_free: bool) -> str:
           </div>"""
 
 
-def render_card(pair: dict, model_aliases: list[str], free_aliases: set[str]) -> str:
+def render_card(
+    pair: dict,
+    model_aliases: list[str],
+    free_aliases: set[str],
+    local_aliases: set[str],
+) -> str:
     tags = []
     if pair["all_wrong"]:
         tags.append('<span class="tag tag-bad">all models wrong</span>')
@@ -278,7 +434,12 @@ def render_card(pair: dict, model_aliases: list[str], free_aliases: set[str]) ->
     tag_html = "".join(tags)
 
     models_html = "".join(
-        render_model(alias, pair["preds"][alias], alias in free_aliases)
+        render_model(
+            alias,
+            pair["preds"][alias],
+            alias in free_aliases,
+            alias in local_aliases,
+        )
         for alias in model_aliases
     )
 
@@ -315,9 +476,9 @@ def render_leaderboard(rows: list[dict]) -> str:
         pct_a = f"{row['pct_a'] * 100:.1f}%" if row["pct_a"] is not None else "&ndash;"
         pct_b = f"{row['pct_b'] * 100:.1f}%" if row["pct_b"] is not None else "&ndash;"
         free = "yes" if row["free"] else "&ndash;"
-        model_name = esc(row["alias"])
-        if row["free"]:
-            model_name += ' <span class="free-badge">FREE</span>'
+        model_name = esc(row["alias"]) + badge_html(
+            row["free"], row.get("local", False)
+        )
         body.append(
             f"""
             <tr>
@@ -344,9 +505,15 @@ def render_leaderboard(rows: list[dict]) -> str:
       </table>"""
 
 
-def render_channel_table(rows: list[dict], model_aliases: list[str]) -> str:
+def render_channel_table(
+    rows: list[dict],
+    model_aliases: list[str],
+    free_aliases: set[str],
+    local_aliases: set[str],
+) -> str:
     header = "".join(
-        f"<th>{esc(alias)}</th>" for alias in model_aliases
+        f"<th>{esc(alias)}{badge_html(alias in free_aliases, alias in local_aliases)}</th>"
+        for alias in model_aliases
     )
     body = []
     for row in rows:
@@ -401,7 +568,7 @@ def render_summary(data: dict) -> str:
         </div>
         <div class="table-wrap">
           <h2>Per-channel accuracy <span class="muted">(n in parentheses)</span></h2>
-          {render_channel_table(data['channel_rows'], data['models'])}
+          {render_channel_table(data['channel_rows'], data['models'], data['free_aliases'], data['local_aliases'])}
         </div>
       </div>
     </section>"""
@@ -549,18 +716,26 @@ th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background
   font-size: 10px; color: #86efac; border: 1px solid #166534;
   border-radius: 999px; padding: 1px 6px;
 }
+.local-badge {
+  font-size: 10px; color: #93c5fd; border: 1px solid #1e40af;
+  border-radius: 999px; padding: 1px 6px;
+}
 .pick { font-weight: 800; border-radius: 6px; padding: 1px 7px; font-size: 12px; }
 .pick-A { background: #1e3a8a; color: #bfdbfe; }
 .pick-B { background: #4c1d95; color: #ddd6fe; }
+.pick-invalid { background: #3a2a10; color: #fcd34d; }
 .conf { color: var(--muted); }
 .verdict { margin-left: auto; font-size: 11px; font-weight: 700; }
 .model.correct .verdict { color: var(--green); }
 .model.wrong .verdict { color: var(--red); }
 .model.missing .verdict { color: var(--amber); }
+.model.invalid { border-left-color: var(--amber); }
+.model.invalid .verdict { color: var(--amber); }
 .thought {
   font-size: 12.5px; line-height: 1.45; color: #c7d0dc;
   white-space: pre-wrap; max-height: 10.5em; overflow-y: auto;
 }
+.swap-note { color: var(--muted); font-size: 11px; }
 .model-meta { margin-top: 7px; font-size: 11px; color: var(--muted); }
 .empty { max-width: 1320px; margin: 0 auto; padding: 24px 20px 60px; color: var(--muted); }
 """
@@ -628,7 +803,12 @@ apply('all');
 def build_page(data: dict) -> str:
     generated = __import__("time").strftime("%Y-%m-%d %H:%M UTC", __import__("time").gmtime())
     cards_html = "".join(
-        render_card(pair, data["models"], data["free_aliases"])
+        render_card(
+            pair,
+            data["models"],
+            data["free_aliases"],
+            data["local_aliases"],
+        )
         for pair in data["pairs"]
     )
     summary_html = render_summary(data)
@@ -656,18 +836,51 @@ def build_page(data: dict) -> str:
 
 
 def main() -> None:
-    results = load_json(RESULTS_PATH)
-    vault = load_jsonl(VAULT_PATH)
-    data = assemble(results, vault)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--results",
+        default=RESULTS_PATH,
+        help=f"frontier results JSON (default: {RESULTS_PATH})",
+    )
+    parser.add_argument(
+        "--vault",
+        default=VAULT_PATH,
+        help=f"vault pairs JSONL (default: {VAULT_PATH})",
+    )
+    parser.add_argument(
+        "--output",
+        default=OUTPUT_PATH,
+        help=f"generated HTML path (default: {OUTPUT_PATH})",
+    )
+    parser.add_argument(
+        "--results-dir",
+        default="results",
+        help="directory of local *_preds.json files (default: results)",
+    )
+    parser.add_argument(
+        "--frontier-only",
+        action="store_true",
+        help="ignore local *_preds.json and render frontier models only",
+    )
+    args = parser.parse_args()
+
+    results = load_json(args.results)
+    vault = load_jsonl(args.vault)
+    local_models = [] if args.frontier_only else load_local_models(args.results_dir)
+    data = assemble(results, vault, local_models)
     page = build_page(data)
-    os.makedirs("data", exist_ok=True)
-    with open(OUTPUT_PATH, "w", encoding="utf-8") as handle:
+
+    output_dir = os.path.dirname(args.output) or "."
+    os.makedirs(output_dir, exist_ok=True)
+    with open(args.output, "w", encoding="utf-8") as handle:
         handle.write(page)
 
     counts = data["counts"]
-    print(f"Wrote {OUTPUT_PATH}")
+    print(f"Wrote {args.output}")
     print(
         f"  pairs={counts['all']} models={len(data['models'])} "
+        f"(frontier={len(results.get('models') or [])}, "
+        f"local={len(local_models)}) "
         f"predictions={counts['predictions']} "
         f"all_wrong={counts['all_wrong']} "
         f"confident_misses={counts['confident']} "
