@@ -8,23 +8,25 @@ benchmarking frontier vision models blind, and post-training Qwen2.5-VL (3B and
 
 | Stage | Artifact | Purpose |
 | --- | --- | --- |
-| 1. Dataset | `scrape.py`, `audit.py` | Scrape channels, label BANGER/FLOP, pair videos, download thumbnails, audit the dataset |
-| 2. Blind frontier eval | `eval_blind.py`, `build_eval_review.py` | Benchmark cheap vision models on `vault.jsonl` through OpenCode Go; render an interactive review |
+| 1. Dataset | `scrape.py`, `scrape_bulk.py`, `audit.py` | Scrape channels, age-match BANGER/FLOP pairs, crop thumbnails, audit the dataset |
+| 2. Blind frontier eval | `eval_blind.py`, `build_eval_review.py` | Benchmark frontier vision models on `vault.jsonl`; render an interactive 17-model review |
 | 3a. GRPO | `notebooks/train_grpo.ipynb` | GRPO reference path; **did not complete on the free Colab T4 tier** |
-| 3b. DPO | `notebooks/train_dpo.ipynb` | T4-safe preference tuning on `train.jsonl` |
+| 3b. DPO | `notebooks/train_dpo.ipynb`, `notebooks/train_dpo_onpolicy.ipynb` | Preference tuning on `train.jsonl` and Stage-2 on-policy DPO (Kaggle T4) |
 | 3c. Distilled SFT | `distill_train.py`, `notebooks/train_sft.ipynb` | Distil GPT-6 Luna targets from `train.jsonl`, then SFT on T4 |
+| 4. Teacher-free Direct Scorers | `train_fast_scorer.py`, `notebooks/train_direct_7b.ipynb` | $0 teacher-free pairwise win-probability training on `train_bulk.jsonl` (SigLIP on M1 + Direct 7B on Kaggle T4) |
 
 ## Status
 
 | Phase | Status |
 | --- | --- |
-| Dataset + audit | Complete; `scrape.py` v2 crops letterbox bars, freezes the 50-pair vault, and scales to 600–1,000+ pairs |
+| Dataset + bulk age-matched scrape | Complete; **2,047** age-matched bulk pairs across 81 channels + **610** distilled pairs, with the 50-pair vault frozen |
 | Blind frontier eval | Complete |
 | GRPO on free T4 | **Not viable** (16 GB VRAM / runtime limits); 3B reference run kept (A-collapse) |
-| DPO on 3B | Complete; 46.0% accuracy, but A-collapse on the raw base |
+| DPO on 3B | Complete; 46.0% accuracy, A-collapse on raw base |
 | Distilled SFT on 3B | Complete; 60.0% accuracy with balanced A/B picks |
-| Distilled SFT on 7B | Complete; **76.0%** single-pass (0.1817 Brier) and **78.0%** swap-logit (0.1960 Brier) on the frozen 50-pair vault — beats **Qwen3.8 Flash** (71.4% / 0.1979) and ties **SubQ Savant 1.4 Free** (76.0%); +18.0% over raw 7B single-pass, +30.0% over unbiased raw 7B swap-logit |
-| Stage 2 On-Policy DPO (7B) | Ready (`notebooks/train_dpo_onpolicy.ipynb`); mines real SFT 7B mistakes to push toward Haiku 5.5 (80%) / GPT-6 Luna (82%) |
+| Distilled SFT on 7B | Complete; **76.0%** single-pass (0.1817 Brier) and **78.0%** swap-logit (0.1960 Brier) — beats **Qwen3.8 Flash** and **SubQ Savant 1.4 Free** |
+| Fast SigLIP scorer (203M, M1) | Complete; **70.0%** standalone (**0.1663** Brier, $0 no-LLM) and **80.0%** (`70/30` blend with SFT 7B) |
+| **Direct 7B (teacher-free, Kaggle T4)** | **Complete — #1 overall!** **82.0%** single-pass (**0.1415** Brier, +28.0% over raw direct 7B) and **80.0%** swap (**0.1425** Brier) — ties **GPT-6 Luna** on accuracy and beats **every frontier model** on Brier with $0 teacher cost; Direct+SFT blend hits **82.0% / 0.1138 Brier** |
 
 ### GRPO free-tier note
 
@@ -37,13 +39,12 @@ L4/A100 users and for reference, but free-tier users should use
 
 Current snapshot:
 
-- `data/train.jsonl` — **610** preference pairs (scalable to ~600–1,000+)
+- `data/train_bulk.jsonl` — **2,047** age-matched preference pairs across **81 channels** ($0, no teacher)
+- `data/train.jsonl` — **610** preference pairs
 - `data/train_distilled.jsonl` — **610** GPT-6 Luna distilled SFT targets
-- `data/vault.jsonl` — **50** held-out pairs (frozen across re-scrapes)
-- `data/thumbs/` — **1,370** normalised YouTube `hqdefault` JPEGs (480×360
-  canvas, black letterbox bars cropped)
-- `yt_data.zip` — portable Colab archive (gitignored) containing train, vault,
-  distilled targets, and thumbs
+- `data/vault.jsonl` — **50** held-out pairs (frozen across all re-scrapes)
+- `data/thumbs/` — **4,870** normalised YouTube JPEGs (letterbox black bars cropped to 16:9)
+- `yt_data.zip` / `yt_data_bulk.zip` — portable Colab/Kaggle archives (gitignored)
 
 The pipeline supports ~600–1,000+ training pairs. `scrape.py` preserves the
 original 50-pair `vault.jsonl` on re-runs, so the benchmark stays comparable as
@@ -126,6 +127,22 @@ path) and:
 - runs a double-pass flipped logit evaluation (`*_swap_preds.json`) to cancel
   position bias in the A/B prompt order.
 
+### Phase 4 — teacher-free direct scoring ($0 API cost)
+
+1. Scrape age-matched bulk pairs (preserves `data/vault.jsonl` and zips `yt_data_bulk.zip`):
+
+   ```bash
+   .venv/bin/python scrape_bulk.py
+   ```
+
+2. *(Optional local baseline on Apple Silicon / CPU, ~3 min after caching):*
+
+   ```bash
+   .venv/bin/python train_fast_scorer.py
+   ```
+
+3. Upload `yt_data_bulk.zip` (and optionally `results/sft_7b_swap_preds.json`) as a private Kaggle Dataset, open `notebooks/train_direct_7b.ipynb` on **Kaggle GPU T4 x2** (`Internet ON`), and run **Save Version → Save & Run All**. It trains `Qwen2.5-VL-7B` directly on single-token `[logit(A), logit(B)]` ratio-weighted BCE with label smoothing and validation-fitted temperature calibration.
+
 ## Results
 
 ### Frontier blind benchmark (local)
@@ -141,52 +158,53 @@ path) and:
 
 Qwen's missing pair was blocked by its upstream image content filter.
 
-### Post-training progression (Drive JSONs)
+### Post-training progression (local & Kaggle/Drive JSONs)
 
-Drop the downloaded prediction files into [`results/`](results/) and update the
-rows from each file's `metrics` block:
+All models evaluated on the same frozen 50-pair `vault.jsonl`:
 
 | Run | Source file | Accuracy | Brier | Invalid | Notes |
 | --- | --- | ---: | ---: | ---: | --- |
-| `raw_3b` | `results/raw_3b_preds.json` | TBD | TBD | TBD | Not yet dropped in |
-| `grpo_3b` | `results/trained_3b_preds.json` | 52.0% | 0.3596 | 1 | **A-collapse** — 0/22 B recall (2 generations) |
-| `dpo_3b` | `results/dpo_3b_preds.json` | 46.0% | 0.2667 | 5 | **A-collapse** — 0/22 B recall; DPO ran on the raw base with frozen vision |
-| `sft_3b` | `results/sft_3b_preds.json` | 60.0% | 0.3037 | 0 | Balanced 28 A / 22 B picks; Brier is overconfident |
+| `ensemble_direct_sft_7b` | `results/ensemble_direct_sft_7b_preds.json` | **82.0%** | **0.1138** | 0 | 50/50 blend of Direct 7B + SFT 7B; lowest Brier overall |
+| **`direct_7b`** | `results/direct_7b_preds.json` | **82.0%** | **0.1415** | 0 | **Best standalone model (41/50, $0 teacher)** — ties GPT-6 Luna on accuracy, beats **all** frontier models on Brier; 82.1% A / 81.8% B recall |
+| `direct_7b_swap` | `results/direct_7b_swap_preds.json` | **80.0%** | **0.1425** | 0 | Standalone double-pass swap (40/50); ties Haiku 5.5, beats all frontier models on Brier |
+| `ensemble_7b_siglip` | `results/ensemble_7b_siglip_preds.json` | 80.0% | 0.1911 | 0 | Fixed 70/30 blend of SFT 7B Swap + SigLIP (203M) |
+| `sft_7b_swap` | `results/sft_7b_swap_preds.json` | 78.0% | 0.1960 | 0 | Best distilled-SFT run (39/50); beats Qwen3.8 Flash & SubQ Savant 1.4 Free |
+| `sft_7b` | `results/sft_7b_preds.json` | 76.0% | 0.1817 | 0 | Beats Qwen3.8 Flash on accuracy & Brier; ties SubQ Savant 1.4 Free |
+| `siglip_scorer` | `results/siglip_scorer_preds.json` | 70.0% | 0.1663 | 0 | Frozen 203M SigLIP + 6 KB antisymmetric linear head on M1 ($0, no LLM) |
+| `sft_3b` | `results/sft_3b_preds.json` | 60.0% | 0.3037 | 0 | Balanced 28 A / 22 B picks on 137 pairs; overconfident Brier |
 | `raw_7b` | `results/raw_7b_preds.json` | 58.0% | 0.3099 | 0 | Heavy **A-bias** — 45 A / 5 B picks (13.6% B recall) |
-| `raw_7b_swap` | `results/raw_7b_swap_preds.json` | 48.0% | 0.3105 | 0 | Position-debiased baseline — 28 A / 22 B picks |
-| `sft_7b` | `results/sft_7b_preds.json` | 76.0% | 0.1817 | 0 | Beats Qwen3.8 Flash on accuracy **and** Brier; ties SubQ Savant 1.4 Free (76.0%) |
-| `sft_7b_swap` | `results/sft_7b_swap_preds.json` | 78.0% | 0.1960 | 0 | **Best local run** (39/50); beats Qwen3.8 Flash & SubQ Savant 1.4 Free; 81.4% on the 43/50 swap-consistent pairs |
+| `raw_direct_7b_swap` | `results/raw_direct_7b_swap_preds.json` | 54.0% | 0.2709 | 0 | Untrained Direct 7B baseline (+28.0% acc / -0.1294 Brier after training) |
+| `grpo_3b` | `results/trained_3b_preds.json` | 52.0% | 0.3596 | 1 | **A-collapse** — 0/22 B recall (2 generations) |
+| `raw_7b_swap` | `results/raw_7b_swap_preds.json` | 48.0% | 0.3105 | 0 | Position-debiased raw 7B baseline (28 A / 22 B picks) |
+| `dpo_3b` | `results/dpo_3b_preds.json` | 46.0% | 0.2667 | 5 | **A-collapse** — 0/22 B recall; DPO ran on raw base with frozen vision |
 
-The 3B numbers show the core failure mode: GRPO and DPO both collapse to nearly
-always picking A (0/22 B recall), while SFT fixes the balance (28 A / 22 B) but
-stays overconfident (Brier 0.3037 at 60.0%). Moving to 7B with distilled
-teacher targets closes most of the gap. The raw 7B model is heavily A-biased
-(45 A / 5 B; 13.6% B recall, 58.0%), and its position-debiased swap baseline
-dips to 48.0% — the honest starting point. Distilled SFT then reaches 76.0%
-single-pass (0.1817 Brier) and 78.0% swap-logit (0.1960 Brier), the best local
-run: ahead of Qwen3.8 Flash (71.4% / 0.1979) and SubQ Savant 1.4 Free (76.0% /
-0.1495) on accuracy, though the frontier leaders Haiku 5.5 (80%) and GPT-6 Luna
-(82%) remain the target for Stage 2 on-policy DPO.
+Progression highlights:
+- **3B v1 (137 pairs):** GRPO and raw-base DPO collapsed to A (0/22 B recall); distilled SFT fixed the balance (`60.0%`) but stayed overconfident.
+- **7B Distilled SFT (610 pairs, cropped 16:9, A/B swap aug):** Jumped from `48.0%` unbiased raw 7B to `78.0%` swap-logit (`76.0%` / `0.1817` Brier single-pass), beating Qwen3.8 Flash and SubQ Savant 1.4 Free.
+- **Teacher-free Direct 7B (2,047 age-matched pairs, $0 API cost):** Dropping JSON essays and optimizing ratio-weighted, label-smoothed pairwise BCE straight on real YouTube winners pushed standalone `Qwen2.5-VL-7B` from `54.0%` → **`82.0%` (`0.1415` Brier)** — tying GPT-6 Luna on accuracy and beating every frontier model on Brier calibration. Blending Direct 7B + SFT 7B drops Brier further to **`0.1138`**.
 
-`results/README.md` lists the exact Drive paths and file names.
+`results/README.md` lists the exact Drive/Kaggle paths and file names.
 
 ## Repo layout
 
 ```
 .
-├── scrape.py                  # Phase 1: scrape + thumbnails + pairs
+├── scrape.py                  # Phase 1: 32-channel scraper + letterbox crop + frozen vault
+├── scrape_bulk.py             # Phase 4: 97-channel age-matched bulk scraper + lean Kaggle zip
 ├── audit.py                   # Phase 1: stats + sample HTML
-├── eval_blind.py              # Phase 2: blind benchmark
-├── build_eval_review.py       # Phase 2: interactive review HTML
+├── eval_blind.py              # Phase 2: blind frontier benchmark
+├── build_eval_review.py       # Phase 2: 17-model interactive review HTML
 ├── distill_train.py           # Phase 3c: GPT-6 Luna teacher distillation + re-zip
+├── train_fast_scorer.py       # Phase 4: M1/CPU frozen SigLIP antisymmetric scorer + ensemble
 ├── notebooks/
 │   ├── train_grpo.ipynb       # Phase 3a: GRPO (reference; not free-tier viable)
 │   ├── train_dpo.ipynb        # Phase 3b: DPO (T4-safe)
-│   ├── train_sft.ipynb        # Phase 3c: distilled SFT (T4-safe)
-│   └── train_dpo_onpolicy.ipynb  # Stage 2: on-policy DPO (mines SFT 7B mistakes)
-├── results/                   # drop-in folder for Drive *_preds.json
-├── data/                      # gitignored: jsonl, thumbs, generated HTML/JSON
-└── yt_data.zip                # gitignored: Colab upload archive
+│   ├── train_sft.ipynb        # Phase 3c: distilled SFT (7B/3B, swap aug + logit eval)
+│   ├── train_dpo_onpolicy.ipynb  # Stage 2: Kaggle on-policy hard-negative DPO
+│   └── train_direct_7b.ipynb  # Phase 4: Kaggle teacher-free Direct 7B scorer (82% / 0.1415 Brier)
+├── results/                   # tracked *_preds.json for all local runs
+├── data/                      # gitignored: jsonl, thumbs, caches, generated HTML/JSON
+└── yt_data*.zip               # gitignored: Colab/Kaggle upload archives
 ```
 
 ## Setup
